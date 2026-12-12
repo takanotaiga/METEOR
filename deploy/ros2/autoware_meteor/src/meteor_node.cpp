@@ -187,6 +187,16 @@ MeteorNode::MeteorNode(const rclcpp::NodeOptions & options)
     if (!rt_->has(nm)) throw std::runtime_error(std::string("engine has no tensor ") + nm);
     if (opt.skip_outputs.count(nm)) throw std::invalid_argument(std::string("cannot skip ") + nm);
   }
+  const bool strict = declare_parameter<bool>("strict_gather_camera_contract", false);
+  if (strict) {
+    using Dims = std::vector<int64_t>;
+    using Type = nvinfer1::DataType;
+    if (rt_->shapeOf("imgs") != Dims{1, 8, 3, 648, 1152} || rt_->dtypeOf("imgs") != Type::kUINT8 ||
+        rt_->shapeOf("K") != Dims{1, 8, 3, 3} || rt_->dtypeOf("K") != Type::kFLOAT ||
+        rt_->shapeOf("T_cam_ego") != Dims{1, 8, 4, 4} || rt_->dtypeOf("T_cam_ego") != Type::kFLOAT) {
+      throw std::invalid_argument("Expected METEOR2 Gather camera bindings");
+    }
+  }
   n_cams_ = static_cast<size_t>(rt_->shapeOf("imgs")[1]);
   img_h_ = static_cast<int>(rt_->shapeOf("imgs")[3]);
   img_w_ = static_cast<int>(rt_->shapeOf("imgs")[4]);
@@ -247,6 +257,25 @@ MeteorNode::MeteorNode(const rclcpp::NodeOptions & options)
     throw std::invalid_argument("anchor_camera_id must be in [0, " + std::to_string(n_cams_) + ")");
   }
   anchor_camera_id_ = static_cast<size_t>(anchor);
+
+  if (strict) {
+    if (!native_ego_history_ || transport != "raw" || base_frame_ != "base_link") {
+      throw std::invalid_argument("Strict Gather needs native_ego_history, raw images and base_link");
+    }
+    // Resolve remaps as well as the topic arrays. Two aliases can point to one stream.
+    const auto resolve = [this](std::vector<std::string> topics) {
+      for (auto & topic : topics) {
+        topic = get_node_topics_interface()->resolve_topic_name(topic);
+      }
+      return topics;
+    };
+    camera_contract_.emplace(
+      declare_parameter<std::vector<std::string>>("input.gather_frame_ids"),
+      declare_parameter<std::vector<double>>("input.gather_intrinsics"),
+      declare_parameter<std::vector<double>>("input.gather_extrinsics"),
+      resolve(image_topics), resolve(info_topics));
+    RCLCPP_INFO(get_logger(), "Strict Gather camera contract enabled (8 x 1600x900 RGB8)");
+  }
 
   latest_images_.resize(n_cams_);
   camera_infos_.resize(n_cams_);
@@ -458,13 +487,20 @@ bool MeteorNode::update_extrinsics(size_t cam, const std::string & frame)
   }
   tf2::Transform t;
   tf2::fromMsg(ts.transform, t);
-  auto & T = calib_[cam].T_cam_ego;
+  std::array<float, 16> T;
   for (int r = 0; r < 3; ++r) {
     for (int c = 0; c < 3; ++c) T[r * 4 + c] = static_cast<float>(t.getBasis()[r][c]);
     T[r * 4 + 3] = static_cast<float>(t.getOrigin()[r]);
   }
   T[12] = T[13] = T[14] = 0.f;
   T[15] = 1.f;
+  if (camera_contract_) {
+    const auto & stamp = ts.header.stamp;
+    camera_contract_->check_transform(
+      cam, T, stamp.sec == 0 && stamp.nanosec == 0,
+      calib_[cam].ready ? &calib_[cam].T_cam_ego : nullptr);
+  }
+  calib_[cam].T_cam_ego = T;
   return true;
 }
 
@@ -645,10 +681,19 @@ void MeteorNode::worker_loop()
         continue;
       }
 
-      // calibration: K from CameraInfo (scaled to the model input), T_cam_ego from TF; cached once
+      // The optional pinned contract validates every exposure before image conversion.
+      if (camera_contract_) {
+        camera_contract_->check_exposure(exposure_ns, hist.back().stamp_ns);
+      }
       bool calib_ready = true;
       for (size_t i = 0; i < n_cams_; ++i) {
         auto & c = calib_[i];
+        if (camera_contract_) {
+          camera_contract_->check_camera(i, *imgs[i], *infos[i]);
+          if (c.ready && !update_extrinsics(i, infos[i]->header.frame_id)) {
+            throw std::runtime_error("Missing pinned Gather TF on slot " + std::to_string(i));
+          }
+        }
         if (native_ego_history_ && (
             imgs[i]->header.frame_id != infos[i]->header.frame_id ||
             imgs[i]->width != infos[i]->width || imgs[i]->height != infos[i]->height)) {

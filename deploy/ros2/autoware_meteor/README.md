@@ -185,6 +185,37 @@ Camera slot order (fixed by training): 0 `CAM_FRONT_WIDE`, 1 `CAM_FRONT_LEFT`, 2
   log for timestamps, queue depth, losses, input tensors and readiness.
   The native gate does not modify any candidate.
 
+### Optional rectified Gather benchmark
+
+For a separate benchmark profile, copy the topics YAML into the run directory.
+Keep its topic arrays and add these ROS parameters under `ros__parameters`.
+Use the fixed slot order above and an independently verified rig manifest.
+Record the manifest, effective parameters, model and executable hashes with the run.
+
+| Parameter | Required value |
+|---|---|
+| `strict_gather_camera_contract` | `true` to enable validation. The default is `false`. |
+| `native_ego_history`, `trigger_on_synchronized_cameras` | Both `true` |
+| `ego_mode_hysteresis`, `image_transport`, `base_frame` | `0.0`, `raw`, `base_link` respectively |
+| `input.gather_frame_ids` | Eight distinct optical frame names, one per slot |
+| `input.gather_intrinsics` | 32 doubles. Append `[fx, fy, cx, cy]` in 1600 × 900 pixel coordinates for each slot. |
+| `input.gather_extrinsics` | 96 doubles. Append the top three rows of each rigid `T_cam_ego` in row-major order. For a camera pose `(R, t)` in base_link use `[Rᵀ, −Rᵀt]`, with translation in metres. |
+
+The receiver requires distinct resolved topics and camera poses. Each exposure
+must have a positive increasing stamp matching odometry and every camera pair.
+Images are tightly packed 1600 × 900 RGB8. CameraInfo must match the exact
+pinhole K, projection [K | 0], identity R, five zero plumb_bob coefficients,
+no ROI and no downsampling. The receiver looks up static TF at every exposure.
+The first transform allows 1e-6 absolute error per rotation or translation
+entry for float conversion. Subsequent transforms must also equal the cached
+float matrix. Invalid configuration stops startup. A sample mismatch rejects
+that exposure before inference and logs `native_drop` with the reason.
+
+The existing resize and model bindings still produce 1152 × 648 RGB input.
+Check all loss counters, capture cadence (11 Hz), delivered pixels and physical
+calibration independently. This guard cannot identify spoofed metadata or a
+wrong manifest. Keep strict-profile results separate from historical runs.
+
 ## Outputs
 
 All under the node namespace (`/meteor/...` with the default launch). BEV outputs are in `base_link`

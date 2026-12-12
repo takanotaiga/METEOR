@@ -74,6 +74,7 @@ class MeteorRT {
   bool hasHist() const { return hasHist_; }
   size_t elemsOf(const std::string& nm) const { return count_.at(nm); }
   size_t bytesOf(const std::string& nm) const { return bytes_.at(nm); }
+  nvinfer1::DataType dtypeOf(const std::string& nm) const { return dtype_.at(nm); }
   const std::vector<int64_t>& shapeOf(const std::string& nm) const {
     return shapes_.at(nm);
   }

@@ -7,6 +7,7 @@
 #define AUTOWARE__METEOR__METEOR_NODE_HPP_
 
 #include "autoware/meteor/exposure_queue.hpp"
+#include "autoware/meteor/gather_camera_contract.hpp"
 #include "autoware/meteor/utils.hpp"
 #include "meteor_rt.hpp"
 
@@ -142,6 +143,7 @@ private:
   std::optional<rclcpp::Time> last_scheduled_stamp_;
   std::vector<sensor_msgs::msg::CameraInfo::ConstSharedPtr> camera_infos_;
   std::vector<Calib> calib_;  // worker only
+  std::optional<GatherCameraContract> camera_contract_;  // worker only after initialization
   std::optional<std::pair<rclcpp::Time, float>> speed_;
   std::vector<EgoSample> ego_hist_;  // last ~5 s of ego motion (METEOR2 acc / ego_hist inputs)
   using Centerline = std::vector<std::array<double, 2>>;
