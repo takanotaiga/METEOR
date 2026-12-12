@@ -5,11 +5,14 @@
 
 #include <sensor_msgs/msg/camera_info.hpp>
 #include <sensor_msgs/msg/image.hpp>
+#include <tf2/buffer_core.hpp>
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -45,7 +48,9 @@ class GatherCameraContract
 
   static bool rigid(const std::array<double, 12> & t)
   {
-    for (const auto x : t) if (!std::isfinite(x)) return false;
+    for (const auto x : t) {
+      if (!std::isfinite(x) || std::abs(x) > std::numeric_limits<float>::max()) return false;
+    }
     for (size_t i = 0; i < 3; ++i) {
       for (size_t j = 0; j <= i; ++j) {
         double dot = 0;
@@ -77,7 +82,11 @@ public:
         throw std::invalid_argument("Missing or repeated Gather identity on slot " + std::to_string(i));
       }
       const auto * k = intrinsics.data() + i * 4;
-      if (!(std::isfinite(k[0]) && std::isfinite(k[1]) && k[0] > 0 && k[1] > 0 &&
+      // scale_intrinsics casts to float before downsampling K to the model resolution.
+      const auto focal = [](double x) {
+        return x >= std::numeric_limits<float>::min() && x <= std::numeric_limits<float>::max();
+      };
+      if (!(focal(k[0]) && focal(k[1]) &&
             k[2] >= 0 && k[2] < width && k[3] >= 0 && k[3] < height)) {
         throw std::invalid_argument("Invalid Gather intrinsics on slot " + std::to_string(i));
       }
@@ -97,6 +106,12 @@ public:
     }
   }
 
+  // Validate the wire representation before rclcpp::Time can throw or normalize it.
+  static bool valid_stamp(const builtin_interfaces::msg::Time & t)
+  {
+    return t.sec >= 0 && t.nanosec < 1000000000U && (t.sec || t.nanosec);
+  }
+
   void check_exposure(int64_t stamp_ns, int64_t odometry_ns)
   {
     if (stamp_ns <= previous_ns_ || stamp_ns != odometry_ns) {
@@ -110,7 +125,7 @@ public:
   {
     const auto & slot = expected_.at(i);
     const auto & stamp = image.header.stamp;
-    if (previous_ns_ <= 0 || stamp.nanosec >= 1000000000U ||
+    if (previous_ns_ <= 0 || !valid_stamp(stamp) ||
         stamp.sec * 1000000000LL + stamp.nanosec != previous_ns_ ||
         stamp != info.header.stamp || image.header.frame_id != slot.frame ||
         info.header.frame_id != slot.frame) {
@@ -132,12 +147,29 @@ public:
     }
   }
 
+  geometry_msgs::msg::TransformStamped lookup_transform(
+    const tf2::BufferCore & buffer, size_t i) const
+  {
+    if (previous_ns_ <= 0) throw std::logic_error("Missing Gather exposure");
+    const auto & frame = expected_.at(i).frame;
+    // A dynamic singleton stamped zero can look static in a latest-only lookup.
+    // Use only the exposure-time pose. The latest query can only veto the result.
+    const tf2::TimePoint exposure{std::chrono::nanoseconds(previous_ns_)};
+    const auto sample = buffer.lookupTransform(frame, "base_link", exposure);
+    const auto latest = buffer.lookupTransform(frame, "base_link", tf2::TimePointZero);
+    if (latest.header.stamp.sec || latest.header.stamp.nanosec ||
+        latest.transform != sample.transform) {
+      throw std::runtime_error("Non-static Gather TF on slot " + std::to_string(i));
+    }
+    return sample;
+  }
+
   void check_transform(
-    size_t i, const std::array<float, 16> & observed, bool static_tf,
+    size_t i, const std::array<float, 16> & observed,
     const std::array<float, 16> * cached) const
   {
     const auto & expected = expected_.at(i).transform;
-    if (!static_tf || (cached && observed != *cached) ||
+    if ((cached && observed != *cached) ||
         !std::equal(expected.begin(), expected.end(), observed.begin(),
           [](double x, float y) {return std::abs(x - y) <= tf_tolerance;})) {
       throw std::runtime_error("Gather static TF mismatch on slot " + std::to_string(i));

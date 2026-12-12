@@ -203,9 +203,14 @@ Record the manifest, effective parameters, model and executable hashes with the 
 
 The receiver requires distinct resolved topics and camera poses. Each exposure
 must have a positive increasing stamp matching odometry and every camera pair.
+Malformed wire timestamps are rejected before ROS time conversion. A duplicate
+in a pending camera group invalidates the group. A message received after its
+group was consumed counts as late and invalidates a complete-delivery claim.
 Images are tightly packed 1600 × 900 RGB8. CameraInfo must match the exact
 pinhole K, projection [K | 0], identity R, five zero plumb_bob coefficients,
-no ROI and no downsampling. The receiver looks up static TF at every exposure.
+no ROI and no downsampling. The receiver uses the transform at the exposure
+and requires an identical, zero-stamped latest transform. This tests consistency
+with static TF. Verify publisher identity and the static channel separately.
 The first transform allows 1e-6 absolute error per rotation or translation
 entry for float conversion. Subsequent transforms must also equal the cached
 float matrix. Invalid configuration stops startup. A sample mismatch rejects

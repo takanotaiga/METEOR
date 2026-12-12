@@ -273,6 +273,7 @@ TEST(MeteorSync, InterleavedExposureNotOverwrittenByNextImage)
     const auto group = q.take();
     EXPECT_EQ(group.stamp_ns, t);
     EXPECT_EQ(group.missing, 0U);
+    EXPECT_FALSE(group.duplicate);
     for (int i = 0; i < 8; ++i) {
       EXPECT_EQ(group.images[i], t);
       EXPECT_EQ(group.infos[i], t);
@@ -293,11 +294,16 @@ TEST(MeteorSync, ExactCameraInfoAndDuplicateHandling)
   q.info(100, 0, 4);
   ASSERT_TRUE(q.can_take(101));
   const auto group = q.take();
+  EXPECT_TRUE(group.duplicate);
   EXPECT_EQ(group.images[0], 1);
   EXPECT_EQ(group.infos[0], 4);
   q.info(100, 0, 5);
   EXPECT_EQ(q.late(), 1U);
   EXPECT_EQ(q.size(), 1U);
+  q.info(101, 0, 6);
+  q.image(101, 0, 7);
+  ASSERT_TRUE(q.can_take(101));
+  EXPECT_TRUE(q.take().duplicate);
 }
 
 TEST(MeteorSync, MissingViewAndOverloadAreExplicit)

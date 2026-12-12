@@ -70,7 +70,7 @@ TEST(GatherCameraContract, CorrectOrderedSequenceLeavesInputsUnchanged)
       const auto cached = p.tf;
       const auto original = p.info;
       c.check_camera(i, p.image, p.info);
-      c.check_transform(i, p.tf, true, t == 2 ? nullptr : &cached);
+      c.check_transform(i, p.tf, t == 2 ? nullptr : &cached);
       EXPECT_EQ(p.info, original);
       EXPECT_EQ(p.tf, cached);
     }
@@ -101,6 +101,13 @@ TEST(GatherCameraContract, RejectsInvalidPinnedCalibration)
   Rig rig;
   rig.intrinsics[0] = std::numeric_limits<double>::infinity();
   EXPECT_THROW(rig.contract(), std::invalid_argument);
+  for (double value : {1.e200, 1.e-200}) {
+    for (int pos : {0, 1}) {
+      rig = Rig{};
+      rig.intrinsics[pos] = value;
+      EXPECT_THROW(rig.contract(), std::invalid_argument);
+    }
+  }
   rig = Rig{};
   rig.intrinsics[2] = 1600;
   EXPECT_THROW(rig.contract(), std::invalid_argument);
@@ -112,6 +119,21 @@ TEST(GatherCameraContract, RejectsInvalidPinnedCalibration)
   EXPECT_THROW(rig.contract(), std::invalid_argument);
   rig.extrinsics[0] = 0.5;
   EXPECT_THROW(rig.contract(), std::invalid_argument);
+}
+
+TEST(GatherCameraContract, RejectsInvalidWireStampsBeforeNormalization)
+{
+  builtin_interfaces::msg::Time t;
+  EXPECT_FALSE(GatherCameraContract::valid_stamp(t));
+  t.nanosec = 1;
+  EXPECT_TRUE(GatherCameraContract::valid_stamp(t));
+  t.sec = -1;
+  EXPECT_FALSE(GatherCameraContract::valid_stamp(t));
+  t.sec = 2;
+  t.nanosec = 1000000000U;
+  EXPECT_FALSE(GatherCameraContract::valid_stamp(t));
+  t.nanosec = 999999999U;
+  EXPECT_TRUE(GatherCameraContract::valid_stamp(t));
 }
 
 TEST(GatherCameraContract, RejectsUnmatchedNonpositiveAndRepeatedTimes)
@@ -177,17 +199,39 @@ TEST(GatherCameraContract, RejectsFirstMismatchAndLaterCameraInfoDrift)
   }
 }
 
-TEST(GatherCameraContract, RejectsDynamicChangedAndWrongTransform)
+TEST(GatherCameraContract, RejectsDynamicZeroSingletonAndSecondSample)
+{
+  auto c = Rig{}.contract();
+  geometry_msgs::msg::TransformStamped tf;
+  tf.header.frame_id = "base_link";
+  tf.child_frame_id = "optical_0";
+  tf.transform.rotation.w = 1.;
+  tf2::BufferCore fixed, dynamic;
+  ASSERT_TRUE(fixed.setTransform(tf, "fixed", true));
+  ASSERT_TRUE(dynamic.setTransform(tf, "dynamic", false));
+  EXPECT_THROW(c.lookup_transform(fixed, 0), std::logic_error);
+  c.check_exposure(3000000000LL, 3000000000LL);
+  EXPECT_EQ(c.lookup_transform(fixed, 0).header.stamp.sec, 3);
+  EXPECT_THROW(c.lookup_transform(dynamic, 0), tf2::TransformException);
+  // Even a matching pose available exactly at the exposure must be rejected.
+  tf.header.stamp.sec = 3;
+  ASSERT_TRUE(dynamic.setTransform(tf, "dynamic", false));
+  EXPECT_THROW(c.lookup_transform(dynamic, 0), std::runtime_error);
+  tf.header.stamp.sec = 4;
+  ASSERT_TRUE(dynamic.setTransform(tf, "dynamic", false));
+  EXPECT_THROW(c.lookup_transform(dynamic, 0), std::runtime_error);
+}
+
+TEST(GatherCameraContract, RejectsChangedAndWrongTransform)
 {
   auto c = Rig{}.contract();
   Pair p;
   const auto initial = p.tf;
-  EXPECT_THROW(c.check_transform(0, initial, false, nullptr), std::runtime_error);
-  EXPECT_THROW(c.check_transform(2, initial, true, nullptr), std::runtime_error);
+  EXPECT_THROW(c.check_transform(2, initial, nullptr), std::runtime_error);
   p.tf[3] = 0.0000005f;
-  EXPECT_NO_THROW(c.check_transform(0, p.tf, true, nullptr));
-  EXPECT_THROW(c.check_transform(0, p.tf, true, &initial), std::runtime_error);
+  EXPECT_NO_THROW(c.check_transform(0, p.tf, nullptr));
+  EXPECT_THROW(c.check_transform(0, p.tf, &initial), std::runtime_error);
   p.tf[3] = std::numeric_limits<float>::quiet_NaN();
-  EXPECT_THROW(c.check_transform(0, p.tf, true, nullptr), std::runtime_error);
+  EXPECT_THROW(c.check_transform(0, p.tf, nullptr), std::runtime_error);
 }
 }  // namespace

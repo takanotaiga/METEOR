@@ -53,7 +53,7 @@ if(BUILD_TESTING)
   target_link_libraries(test_meteor_utils autoware_meteor_utils)
   ament_add_gtest(test_gather_camera_contract test/test_gather_camera_contract.cpp)
   target_include_directories(test_gather_camera_contract PRIVATE include)
-  ament_target_dependencies(test_gather_camera_contract sensor_msgs)
+  ament_target_dependencies(test_gather_camera_contract sensor_msgs tf2)
 endif()
 
 install(PROGRAMS scripts/scene_player.py scripts/scene_to_bag.py DESTINATION lib/${PROJECT_NAME})

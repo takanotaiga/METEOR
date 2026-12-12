@@ -63,6 +63,7 @@ private:
     bool ready = false;
   };
 
+  bool invalid_stamp(const builtin_interfaces::msg::Time & stamp, const char * stream);
   void on_image(size_t cam, const sensor_msgs::msg::Image::ConstSharedPtr & msg);
   void on_camera_info(size_t cam, const sensor_msgs::msg::CameraInfo::ConstSharedPtr & msg);
   using NativeQueue = ExposureQueue<
@@ -143,7 +144,7 @@ private:
   std::optional<rclcpp::Time> last_scheduled_stamp_;
   std::vector<sensor_msgs::msg::CameraInfo::ConstSharedPtr> camera_infos_;
   std::vector<Calib> calib_;  // worker only
-  std::optional<GatherCameraContract> camera_contract_;  // worker only after initialization
+  std::optional<GatherCameraContract> camera_contract_;  // worker owns exposure state
   std::optional<std::pair<rclcpp::Time, float>> speed_;
   std::vector<EgoSample> ego_hist_;  // last ~5 s of ego motion (METEOR2 acc / ego_hist inputs)
   using Centerline = std::vector<std::array<double, 2>>;

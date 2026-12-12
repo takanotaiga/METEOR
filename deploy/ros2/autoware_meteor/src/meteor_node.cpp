@@ -221,6 +221,13 @@ MeteorNode::MeteorNode(const rclcpp::NodeOptions & options)
     route_sub_ = create_subscription<nav_msgs::msg::Path>(
       route_topic, rclcpp::QoS(1).transient_local(),
       [this](const nav_msgs::msg::Path::ConstSharedPtr msg) {
+        // A zero-stamped empty path explicitly clears the route.
+        const auto & stamp = msg->header.stamp;
+        if ((!msg->poses.empty() || stamp.sec || stamp.nanosec) && invalid_stamp(stamp, "route")) {
+          std::lock_guard<std::mutex> lk(mtx_);
+          centerline_.reset();
+          return;
+        }
         auto centerline = std::make_shared<Centerline>();
         if (msg->header.frame_id == "map") {
           for (const auto & waypoint : msg->poses) {
@@ -316,6 +323,7 @@ MeteorNode::MeteorNode(const rclcpp::NodeOptions & options)
   } else if (vel_type == "odometry") {
     odometry_sub_ = create_subscription<nav_msgs::msg::Odometry>(
       vel_topic, rclcpp::QoS(10), [this](const nav_msgs::msg::Odometry::ConstSharedPtr m) {
+        if (invalid_stamp(m->header.stamp, "odometry")) return;
         if (native_ego_history_ && (m->header.frame_id != "map" || m->child_frame_id != base_frame_)) {
           RCLCPP_ERROR_THROTTLE(get_logger(), *get_clock(), 2000,
             "Native odometry must be map -> %s", base_frame_.c_str());
@@ -405,8 +413,19 @@ MeteorNode::~MeteorNode()
   }
 }
 
+bool MeteorNode::invalid_stamp(const builtin_interfaces::msg::Time & stamp, const char * stream)
+{
+  if (!camera_contract_ || GatherCameraContract::valid_stamp(stamp)) return false;
+  std::lock_guard<std::mutex> lk(mtx_);
+  ++dropped_;
+  RCLCPP_ERROR(get_logger(), "native_drop reason=invalid_stamp stream=%s sec=%d nanosec=%u",
+    stream, stamp.sec, stamp.nanosec);
+  return true;
+}
+
 void MeteorNode::on_image(size_t cam, const sensor_msgs::msg::Image::ConstSharedPtr & msg)
 {
+  if (invalid_stamp(msg->header.stamp, "image")) return;
   {
     std::lock_guard<std::mutex> lk(mtx_);
     if (native_queue_) {
@@ -427,6 +446,7 @@ void MeteorNode::on_image(size_t cam, const sensor_msgs::msg::Image::ConstShared
 
 void MeteorNode::on_camera_info(size_t cam, const sensor_msgs::msg::CameraInfo::ConstSharedPtr & msg)
 {
+  if (invalid_stamp(msg->header.stamp, "camera_info")) return;
   std::lock_guard<std::mutex> lk(mtx_);
   if (native_queue_) {
     notify_native(native_queue_->info(rclcpp::Time(msg->header.stamp).nanoseconds(), cam, msg));
@@ -479,7 +499,8 @@ bool MeteorNode::update_extrinsics(size_t cam, const std::string & frame)
   // base_frame -> camera optical frame == T_cam_ego (no extra inversion; streampetr does the same)
   geometry_msgs::msg::TransformStamped ts;
   try {
-    ts = tf_buffer_.lookupTransform(frame, base_frame_, tf2::TimePointZero);
+    ts = camera_contract_ ? camera_contract_->lookup_transform(tf_buffer_, cam) :
+      tf_buffer_.lookupTransform(frame, base_frame_, tf2::TimePointZero);
   } catch (const tf2::TransformException & e) {
     RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "TF %s <- %s: %s", frame.c_str(),
       base_frame_.c_str(), e.what());
@@ -495,10 +516,7 @@ bool MeteorNode::update_extrinsics(size_t cam, const std::string & frame)
   T[12] = T[13] = T[14] = 0.f;
   T[15] = 1.f;
   if (camera_contract_) {
-    const auto & stamp = ts.header.stamp;
-    camera_contract_->check_transform(
-      cam, T, stamp.sec == 0 && stamp.nanosec == 0,
-      calib_[cam].ready ? &calib_[cam].T_cam_ego : nullptr);
+    camera_contract_->check_transform(cam, T, calib_[cam].ready ? &calib_[cam].T_cam_ego : nullptr);
   }
   calib_[cam].T_cam_ego = T;
   return true;
@@ -638,10 +656,12 @@ void MeteorNode::worker_loop()
         auto batch = native_queue_->take();
         exposure_ns = batch.stamp_ns;
         hist = synchronized_history(ego_hist_, exposure_ns);
-        if (batch.missing || hist.empty()) {
+        const bool duplicate = camera_contract_ && batch.duplicate;
+        if (batch.missing || hist.empty() || duplicate) {
           ++dropped_;
           RCLCPP_WARN(get_logger(), "native_drop stamp_ns=%ld reason=%s missing=%zu",
-            exposure_ns, batch.missing ? "camera_group" : "odometry", batch.missing);
+            exposure_ns, duplicate ? "duplicate" : (batch.missing ? "camera_group" : "odometry"),
+            batch.missing);
           continue;
         }
         imgs = std::move(batch.images);

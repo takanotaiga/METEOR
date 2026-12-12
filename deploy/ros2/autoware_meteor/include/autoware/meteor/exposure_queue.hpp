@@ -28,6 +28,7 @@ public:
     std::vector<Image> images;
     std::vector<Info> infos;
     size_t missing;
+    bool duplicate = false;
     Clock::time_point first = Clock::now();
   };
 
@@ -91,6 +92,7 @@ private:
     auto & group = groups_.try_emplace(stamp_ns, stamp_ns, slots_).first->second;
     auto & slot = (group.*field)[index];
     if (slot) {
+      group.duplicate = true;
       ++duplicates_;
     } else {
       slot = std::move(msg);
