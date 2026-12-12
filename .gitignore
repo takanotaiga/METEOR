@@ -88,3 +88,12 @@ docs/REPORT_*.md
 docs/MILESTONES.md
 docs/LAPTOP_DEMO_GUIDE.md
 docs/FIX_COMMAND_BINDING.md
+
+# Local validation output lives under ~/ml_lake/metor_carla_workspace/validation.
+/validation
+/.validation/
+/evidence/
+/.runtime/
+/CI10-41/
+/.pytest_cache/
+/.ruff_cache/
