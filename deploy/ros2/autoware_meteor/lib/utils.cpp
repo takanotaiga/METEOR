@@ -2,11 +2,64 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <optional>
 #include <utility>
 
 namespace autoware::meteor
 {
+
+std::array<float, 13> route_features(
+  const std::vector<std::array<double, 2>> & path, double x, double y, double yaw)
+{
+  // Find the closest point on a segment, so the samples move continuously with the ego.
+  const double c = std::cos(yaw), s = std::sin(yaw);
+  double nearest = std::numeric_limits<double>::infinity();
+  size_t next = 0;
+  double px = 0.0, py = 0.0;
+  for (size_t i = 1; i < path.size(); ++i) {
+    const auto & start = path[i - 1];
+    const double dx = path[i][0] - start[0], dy = path[i][1] - start[1];
+    const double length2 = dx * dx + dy * dy;
+    if (length2 < 0.05 * 0.05) continue;
+    const double u = std::clamp(((x - start[0]) * dx + (y - start[1]) * dy) / length2, 0.0, 1.0);
+    const double qx = start[0] + u * dx, qy = start[1] + u * dy;
+    const double distance = std::hypot(qx - x, qy - y);
+    if (distance < nearest) {
+      nearest = distance;
+      next = i;
+      px = qx;
+      py = qy;
+    }
+  }
+  if (!next) return {};
+
+  // bevlane/dataset.py::route_pts extrapolates beyond the path along its last course.
+  constexpr std::array<double, 6> distances{5, 10, 15, 20, 30, 50};
+  std::array<float, 13> result{};
+  double ux = c, uy = s, arc = 0.0;
+  for (size_t k = 0; k < distances.size(); ++k) {
+    while (next < path.size()) {
+      const double dx = path[next][0] - px, dy = path[next][1] - py;
+      const double length = std::hypot(dx, dy);
+      if (length > 1e-6) {
+        ux = dx / length;
+        uy = dy / length;
+        if (arc + length >= distances[k]) break;
+        arc += length;
+      }
+      px = path[next][0];
+      py = path[next][1];
+      ++next;
+    }
+    const double dx = px + (distances[k] - arc) * ux - x;
+    const double dy = py + (distances[k] - arc) * uy - y;
+    result[2 * k] = static_cast<float>((c * dx + s * dy) / 10.0);
+    result[2 * k + 1] = static_cast<float>((-s * dx + c * dy) / 10.0);
+  }
+  result.back() = 1.f;
+  return result;
+}
 
 std::array<float, 9> scale_intrinsics(
   const std::array<double, 9> & k, const std::array<double, 12> & p, int src_w, int src_h,
@@ -250,11 +303,20 @@ std::vector<Box3D> decode_boxes_meteor2(
   return out;
 }
 
+std::vector<EgoSample> synchronized_history(const std::vector<EgoSample> & s, int64_t stamp_ns)
+{
+  const auto it = std::lower_bound(
+    s.begin(), s.end(), stamp_ns, [](const EgoSample & e, int64_t t) { return e.stamp_ns < t; });
+  if (it == s.end() || it->stamp_ns != stamp_ns) return {};
+  return {s.begin(), it + 1};
+}
+
 namespace
 {
 // pose / speed at time t, linear in t (yaw along the shorter arc); t after the last sample holds it
 EgoSample sample_at(const std::vector<EgoSample> & s, double t)
 {
+  if (t <= s.front().t) return s.front();  // sub-microsecond roundoff at the oldest valid row
   if (t >= s.back().t) return s.back();
   const auto it = std::upper_bound(
     s.begin(), s.end(), t, [](double v, const EgoSample & e) { return v < e.t; });

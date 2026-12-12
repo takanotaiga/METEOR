@@ -18,6 +18,10 @@ constexpr int kDetH = 400;
 constexpr int kDetW = 250;
 constexpr float kDetRes = 0.4f;
 
+// Sample the mission centerline at the six METEOR2 lookahead distances.
+std::array<float, 13> route_features(
+  const std::vector<std::array<double, 2>> & path, double x, double y, double yaw);
+
 // Intrinsics for the model input: the 3x3 block of `p` (row-major 3x4 projection of the
 // rectified image) when it is set, else `k` (row-major 3x3); rows 0 and 1 scaled from
 // (src_w, src_h) to the model input (dst_w, dst_h) as deploy/t4input.py does.
@@ -31,6 +35,17 @@ void raster_lidar_bev(const std::vector<std::array<float, 3>> & pts, float * out
 
 // Ego plan mode: argmax of the 3 logits with `hysteresis` added to `prev_mode` (render.cpp).
 int select_ego_mode(const float * logits, int n_modes, int prev_mode, float hysteresis);
+
+// risk_field.py trains the 400 x 250 risk target in the central 80 x 50 m.
+// Its shape matches the detection heatmap but its physical extent does not.
+struct GridGeometry
+{
+  float resolution;
+  double origin_x;
+  double origin_y;
+};
+
+constexpr GridGeometry kRiskGrid{0.2f, -40.0, -25.0};
 
 // nav_msgs/OccupancyGrid layout for an engine BEV grid [H, W] (row 0 = farthest ahead, col 0 =
 // farthest left): grid width = H along +x, height = W along +y, identity orientation, origin at
@@ -83,7 +98,12 @@ std::vector<Box3D> decode_boxes_meteor2(
 struct EgoSample
 {
   double t, x, y, yaw, v;
+  int64_t stamp_ns = 0;  // exact key, even at Unix epoch-scale timestamps
 };
+
+// Keep only measurements through the camera time. A synchronized run must have an
+// odometry measurement at exposure, even if later messages have already arrived.
+std::vector<EgoSample> synchronized_history(const std::vector<EgoSample> & s, int64_t stamp_ns);
 
 // bevlane/dataset.py rmap_inputs "hist" (METEOR2 input ego_hist [32]): poses at t - 0.5 k, k = 0..9,
 // linearly interpolated from `s` (ascending t); row k (newest first) = (speed / 10, long. accel / 3,

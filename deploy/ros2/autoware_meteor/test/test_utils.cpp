@@ -1,4 +1,5 @@
 #include "autoware/meteor/utils.hpp"
+#include "autoware/meteor/exposure_queue.hpp"
 
 #include <gtest/gtest.h>
 
@@ -7,6 +8,21 @@
 
 using autoware::meteor::kDetH;
 using autoware::meteor::kDetW;
+
+TEST(MeteorUtils, RouteFeaturesProjectRotateAndExtend)
+{
+  const std::vector<std::array<double, 2>> route{{20, 5}, {20, 18}, {20, 18}, {15, 18}};
+  const auto result = autoware::meteor::route_features(route, 21, 8, M_PI_2);
+  const std::array<float, 13> expected{0.5, 0.1, 1, 0.1, 1, 0.6, 1, 1.1, 1, 2.1, 1, 4.1, 1};
+  for (size_t i = 0; i < result.size(); ++i) EXPECT_NEAR(result[i], expected[i], 1e-5);
+}
+
+TEST(MeteorUtils, MissingRouteHasNoPresenceFlag)
+{
+  const std::array<float, 13> empty{};
+  EXPECT_EQ(autoware::meteor::route_features({}, 0, 0, 0), empty);
+  EXPECT_EQ(autoware::meteor::route_features({{1, 2}, {1, 2}}, 1, 2, 0), empty);
+}
 
 TEST(MeteorUtils, ScaleIntrinsicsPrefersP)
 {
@@ -49,6 +65,23 @@ TEST(MeteorUtils, EgoModeHysteresis)
   EXPECT_EQ(autoware::meteor::select_ego_mode(lg, 3, -1, 0.35f), 1);
   EXPECT_EQ(autoware::meteor::select_ego_mode(lg, 3, 0, 0.35f), 0);  // keeps previous
   EXPECT_EQ(autoware::meteor::select_ego_mode(lg, 3, 2, 0.35f), 1);
+}
+
+TEST(MeteorUtils, RiskGridCellCentersMatchTrainingLabels)
+{
+  using autoware::meteor::grid_index;
+  using autoware::meteor::kRiskGrid;
+  // Compare every cell with risk_field.py's _GX and _GY, including the axis reversal.
+  constexpr int rows = 400, cols = 250;
+  for (int r = 0; r < rows; ++r) {
+    for (int c = 0; c < cols; ++c) {
+      const auto index = grid_index(r, c, rows, cols);
+      const double x = kRiskGrid.origin_x + (index % rows + 0.5) * kRiskGrid.resolution;
+      const double y = kRiskGrid.origin_y + (index / rows + 0.5) * kRiskGrid.resolution;
+      ASSERT_NEAR(x, 40.0 - (r + 0.5) * 0.2, 2e-6);
+      ASSERT_NEAR(y, 25.0 - (c + 0.5) * 0.2, 2e-6);
+    }
+  }
 }
 
 TEST(MeteorUtils, GridIndexAxes)
@@ -157,6 +190,24 @@ TEST(MeteorUtils, DecodeBoxesMeteor2)
   EXPECT_NEAR(b[1].sc, 0.5f, 1e-6);
 }
 
+TEST(MeteorUtils, SynchronizedHistoryIsCausal)
+{
+  using namespace autoware::meteor;
+  std::vector<EgoSample> samples;
+  for (int i = 0; i <= 9; ++i) samples.push_back({0.5 * i, 2. * i, 0., 0., 4., 500000000LL * i});
+  samples.push_back({4.6, 80., 100., 2., 100., 4600000000LL});
+  const auto past = synchronized_history(samples, 4500000000LL);
+  ASSERT_EQ(past.size(), 10U);
+  EXPECT_EQ(past.back().v, 4.);
+  const auto h = ego_history(past, 4.5);
+  for (size_t i = 0; i < 8; ++i) EXPECT_FLOAT_EQ(h[4 * i], 0.4f);
+  EXPECT_EQ(causal_acc(past, 4.5), 0.f);
+  EXPECT_TRUE(synchronized_history(samples, 4499999999LL).empty());
+  EXPECT_TRUE(synchronized_history(samples, 4500000001LL).empty());
+  EXPECT_TRUE(synchronized_history({}, 0).empty());
+  EXPECT_FLOAT_EQ(ego_history(past, 4.5 - 1e-8)[28], 0.4f);
+}
+
 // Python reference: bevlane/dataset.py rmap_inputs / causal_acc on a synthetic 26-frame drive
 // (speed 5 + 0.2 i m/s, yaw rate 0.1 rad/s); the dataset estimates the frame interval as 0.1975 s
 TEST(MeteorUtils, EgoHistoryMatchesDataset)
@@ -195,4 +246,89 @@ TEST(MeteorUtils, ArgmaxAndExpectedDepth)
   float d;
   autoware::meteor::expected_depth(lg.data(), 64, 1, bins.data(), &d);
   EXPECT_NEAR(d, bins[10], 1e-4);
+}
+
+TEST(MeteorSync, InterleavedExposureNotOverwrittenByNextImage)
+{
+  // One camera advances while the final view of the old exposure is delayed.
+  // A latest-image snapshot loses exposure 100 under this callback order.
+  autoware::meteor::ExposureQueue<int, int> q(8, 4);
+  for (int i = 0; i < 8; ++i) {
+    q.info(100, i, 100);
+    if (i < 7) q.image(100, i, 100);
+  }
+  q.image(200, 0, 200);
+  q.info(200, 0, 200);
+  EXPECT_FALSE(q.can_take(300));
+  q.image(100, 7, 100);
+  EXPECT_FALSE(q.can_take(99));
+  ASSERT_TRUE(q.can_take(100));
+  for (int i = 1; i < 8; ++i) {
+    q.image(200, i, 200);
+    q.info(200, i, 200);
+  }
+  ASSERT_EQ(q.size(), 2U);
+  for (int t : {100, 200}) {
+    ASSERT_TRUE(q.can_take(300));
+    const auto group = q.take();
+    EXPECT_EQ(group.stamp_ns, t);
+    EXPECT_EQ(group.missing, 0U);
+    for (int i = 0; i < 8; ++i) {
+      EXPECT_EQ(group.images[i], t);
+      EXPECT_EQ(group.infos[i], t);
+    }
+  }
+  EXPECT_FALSE(q.can_take(300));
+}
+
+TEST(MeteorSync, ExactCameraInfoAndDuplicateHandling)
+{
+  autoware::meteor::ExposureQueue<int, int> q(1, 4);
+  q.image(100, 0, 1);
+  q.info(101, 0, 2);
+  EXPECT_FALSE(q.can_take(101));
+  q.image(100, 0, 3);
+  EXPECT_EQ(q.duplicates(), 1U);
+  EXPECT_FALSE(q.can_take(101));
+  q.info(100, 0, 4);
+  ASSERT_TRUE(q.can_take(101));
+  const auto group = q.take();
+  EXPECT_EQ(group.images[0], 1);
+  EXPECT_EQ(group.infos[0], 4);
+  q.info(100, 0, 5);
+  EXPECT_EQ(q.late(), 1U);
+  EXPECT_EQ(q.size(), 1U);
+}
+
+TEST(MeteorSync, MissingViewAndOverloadAreExplicit)
+{
+  autoware::meteor::ExposureQueue<int, int> q(2, 2);
+  q.info(90, 0, 1);
+  q.image(90, 0, 1);
+  for (int i = 0; i < 2; ++i) {
+    q.info(100, i, 1);
+    q.image(100, i, 1);
+  }
+  ASSERT_TRUE(q.can_take(110));
+  const auto missing = q.take();
+  EXPECT_EQ(missing.stamp_ns, 90);
+  EXPECT_EQ(missing.missing, 2U);
+  EXPECT_FALSE(q.image(200, 0, 2));
+  const auto loss = q.image(300, 0, 3);
+  ASSERT_TRUE(loss);
+  EXPECT_EQ(loss->stamp_ns, 100);
+  EXPECT_EQ(loss->missing, 0U);
+  EXPECT_EQ(q.size(), 2U);
+}
+
+TEST(MeteorSync, NanosecondPrecisionAtUnixEpoch)
+{
+  using namespace autoware::meteor;
+  const int64_t stamp = 1797041570000000123LL;
+  std::vector<EgoSample> samples{{stamp * 1e-9, 1., 0., 0., 1., stamp},
+                                {stamp * 1e-9, 2., 0., 0., 2., stamp + 1}};
+  const auto through = synchronized_history(samples, stamp);
+  ASSERT_EQ(through.size(), 1U);
+  EXPECT_EQ(through.back().v, 1.);
+  EXPECT_TRUE(synchronized_history(samples, stamp - 1).empty());
 }

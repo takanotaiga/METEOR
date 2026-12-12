@@ -1,11 +1,12 @@
 // METEOR TensorRT node: N cameras (+ optional point cloud) -> every head of the network:
 // 3D / predicted / unknown objects, ego trajectory + command, lane / risk grids, occupancy,
 // traffic light, and per camera 2D objects, semantic mask and metric depth.
-// Design: IMPLEMENTATION_PLAN.md (callbacks only store the newest message; one worker thread
-// owns the engine and runs convert -> infer -> decode -> publish; keep-newest drop policy).
+// One worker owns the engine. Native evaluation uses an exact-stamp FIFO.
+// Legacy replay keeps its original latest-image policy.
 #ifndef AUTOWARE__METEOR__METEOR_NODE_HPP_
 #define AUTOWARE__METEOR__METEOR_NODE_HPP_
 
+#include "autoware/meteor/exposure_queue.hpp"
 #include "autoware/meteor/utils.hpp"
 #include "meteor_rt.hpp"
 
@@ -22,6 +23,7 @@
 #include <autoware_vehicle_msgs/msg/velocity_report.hpp>
 #include <nav_msgs/msg/occupancy_grid.hpp>
 #include <nav_msgs/msg/odometry.hpp>
+#include <nav_msgs/msg/path.hpp>
 #include <sensor_msgs/msg/camera_info.hpp>
 #include <sensor_msgs/msg/image.hpp>
 #include <sensor_msgs/msg/point_cloud2.hpp>
@@ -62,6 +64,10 @@ private:
 
   void on_image(size_t cam, const sensor_msgs::msg::Image::ConstSharedPtr & msg);
   void on_camera_info(size_t cam, const sensor_msgs::msg::CameraInfo::ConstSharedPtr & msg);
+  using NativeQueue = ExposureQueue<
+    sensor_msgs::msg::Image::ConstSharedPtr, sensor_msgs::msg::CameraInfo::ConstSharedPtr>;
+  void notify_native(const std::optional<NativeQueue::Loss> & loss);
+  void schedule_synchronized_images();  // called with mtx_ held
   void worker_loop();
   bool update_extrinsics(size_t cam, const std::string & frame);  // worker only
   bool fill_image_slot(const std::vector<sensor_msgs::msg::Image::ConstSharedPtr> & imgs);
@@ -86,6 +92,7 @@ private:
   // parameters
   std::string base_frame_;
   size_t anchor_camera_id_{};
+  bool trigger_on_synchronized_cameras_{};
   double max_camera_time_diff_{};
   double max_velocity_age_{};
   double max_lidar_time_diff_{};
@@ -94,6 +101,9 @@ private:
   bool use_box_nms_{};
   std::array<float, 2> box_height_{};
   float ego_mode_hysteresis_{};
+  bool native_ego_history_{};
+  bool routed_ready_{};  // worker only
+  std::array<float, 13> route_input_{};  // worker only, current camera timestamp
   float score_threshold_2d_{};
   int topk_2d_{};
   std::set<int> hidden_2d_classes_;
@@ -115,6 +125,7 @@ private:
   std::vector<rclcpp::Subscription<sensor_msgs::msg::CameraInfo>::SharedPtr> info_subs_;
   rclcpp::Subscription<autoware_vehicle_msgs::msg::VelocityReport>::SharedPtr velocity_report_sub_;
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odometry_sub_;
+  rclcpp::Subscription<nav_msgs::msg::Path>::SharedPtr route_sub_;
   rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr cloud_sub_;
   std::vector<rclcpp::CallbackGroup::SharedPtr> camera_groups_;
   tf2_ros::Buffer tf_buffer_;
@@ -123,11 +134,18 @@ private:
   // state shared between callbacks and the worker (guarded by mtx_)
   std::mutex mtx_;
   std::condition_variable cv_;
+  std::optional<NativeQueue> native_queue_;
+  int64_t route_stamp_ns_ = 0;
+  uint64_t inferred_ = 0, routed_ = 0;  // worker only
   std::vector<sensor_msgs::msg::Image::ConstSharedPtr> latest_images_;
+  std::vector<sensor_msgs::msg::Image::ConstSharedPtr> scheduled_images_;
+  std::optional<rclcpp::Time> last_scheduled_stamp_;
   std::vector<sensor_msgs::msg::CameraInfo::ConstSharedPtr> camera_infos_;
   std::vector<Calib> calib_;  // worker only
   std::optional<std::pair<rclcpp::Time, float>> speed_;
   std::vector<EgoSample> ego_hist_;  // last ~5 s of ego motion (METEOR2 acc / ego_hist inputs)
+  using Centerline = std::vector<std::array<double, 2>>;
+  std::shared_ptr<const Centerline> centerline_;
   sensor_msgs::msg::PointCloud2::ConstSharedPtr latest_cloud_;
   bool pending_ = false;
   bool stop_ = false;
@@ -138,8 +156,9 @@ private:
   rclcpp::Publisher<autoware_perception_msgs::msg::DetectedObjects>::SharedPtr objects_pub_;
   rclcpp::Publisher<autoware_perception_msgs::msg::PredictedObjects>::SharedPtr predicted_objects_pub_;
   rclcpp::Publisher<autoware_perception_msgs::msg::DetectedObjects>::SharedPtr unknown_objects_pub_;
-  rclcpp::Publisher<autoware_planning_msgs::msg::Trajectory>::SharedPtr trajectory_pub_;
+  rclcpp::Publisher<autoware_planning_msgs::msg::Trajectory>::SharedPtr trajectory_pub_, routed_pub_;
   rclcpp::Publisher<autoware_internal_debug_msgs::msg::Float32MultiArrayStamped>::SharedPtr ego_command_pub_;
+  rclcpp::Publisher<autoware_internal_debug_msgs::msg::Float32MultiArrayStamped>::SharedPtr ego_modes_pub_;
   rclcpp::Publisher<autoware_control_msgs::msg::Control>::SharedPtr control_cmd_pub_;
   rclcpp::Publisher<geometry_msgs::msg::Twist>::SharedPtr twist_cmd_pub_;
   rclcpp::Publisher<tier4_perception_msgs::msg::TrafficLightArray>::SharedPtr traffic_light_pub_;

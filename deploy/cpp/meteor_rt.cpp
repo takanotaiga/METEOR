@@ -179,7 +179,9 @@ MeteorRT::MeteorRT(const MeteorRTOptions& opt) : skip_(opt.skip_outputs) {
   }
   std::cerr << "[rt] engine " << enginePath << " io=" << shapes_.size()
             << " imgs=" << (imgsU8_ ? "uint8" : "fp32")
-            << " hist=" << (hasHist_ ? "yes" : "no (baked zero history)")
+            << " bev_history=" << (hasHist_ ? "yes" : "no")
+            << " ego_hist=" << (has("ego_hist") ? "yes" : "no")
+            << " acc=" << (has("acc") ? "yes" : "no")
             << " out_slots=" << hostSlots_.size()
             << " in_slots=" << inSlots_.size()
             << " graph=" << (graphWanted_ ? "wanted" : "off") << "\n";

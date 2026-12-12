@@ -23,6 +23,7 @@
 #include <cmath>
 #include <functional>
 #include <set>
+#include <sstream>
 #include <stdexcept>
 #include <utility>
 
@@ -51,6 +52,7 @@ using autoware_planning_msgs::msg::Trajectory;
 using autoware_planning_msgs::msg::TrajectoryPoint;
 
 constexpr int kEgoModes = 3;
+constexpr size_t kQueueDepth = 4;  // ample room for a three-exposure burst at 11 Hz
 constexpr int kEgoWaypoints = 6;
 constexpr double kEgoStep = 0.5;  // s between ego waypoints
 
@@ -122,18 +124,18 @@ Float32MultiArrayStamped make_array(
   return m;
 }
 
-// engine BEV grid [H, W] (row 0 = 80 m ahead, col 0 = 50 m left) as an empty OccupancyGrid;
-// fill it through grid_index()
-OccupancyGrid make_grid(const std_msgs::msg::Header & header, int H, int W, float res)
+// Engine row 0 is the front edge and column 0 the left edge. Fill through grid_index().
+OccupancyGrid make_grid(
+  const std_msgs::msg::Header & header, int H, int W, const GridGeometry & geometry)
 {
   OccupancyGrid g;
   g.header = header;
   g.info.map_load_time = header.stamp;
-  g.info.resolution = res;
+  g.info.resolution = geometry.resolution;
   g.info.width = static_cast<uint32_t>(H);
   g.info.height = static_cast<uint32_t>(W);
-  g.info.origin.position.x = 80.0 - H * res;
-  g.info.origin.position.y = 50.0 - W * res;
+  g.info.origin.position.x = geometry.origin_x;
+  g.info.origin.position.y = geometry.origin_y;
   g.info.origin.orientation.w = 1.0;
   g.data.resize(static_cast<size_t>(H) * W);
   return g;
@@ -145,6 +147,8 @@ MeteorNode::MeteorNode(const rclcpp::NodeOptions & options)
 {
   base_frame_ = declare_parameter<std::string>("base_frame");
   const auto anchor = declare_parameter<int64_t>("anchor_camera_id");
+  trigger_on_synchronized_cameras_ =
+    declare_parameter<bool>("trigger_on_synchronized_cameras", false);
   max_camera_time_diff_ = declare_parameter<double>("max_camera_time_diff");
   max_velocity_age_ = declare_parameter<double>("max_velocity_age");
   max_lidar_time_diff_ = declare_parameter<double>("max_lidar_time_diff");
@@ -187,6 +191,43 @@ MeteorNode::MeteorNode(const rclcpp::NodeOptions & options)
   img_h_ = static_cast<int>(rt_->shapeOf("imgs")[3]);
   img_w_ = static_cast<int>(rt_->shapeOf("imgs")[4]);
   meteor2_ = rt_->has("ego_path_6s");
+  const auto route_topic = declare_parameter<std::string>("input.route_topic", "");
+  native_ego_history_ = declare_parameter<bool>("native_ego_history", false);
+  if (native_ego_history_) {
+    native_queue_.emplace(n_cams_, kQueueDepth);
+    if (opt.skip_outputs.count("ego_path_6s")) {
+      throw std::invalid_argument("native_ego_history requires the full six-second path");
+    }
+    if (!meteor2_ || !rt_->has("ego_hist") || rt_->elemsOf("ego_hist") != 32 ||
+        !rt_->has("acc") || rt_->elemsOf("acc") != 1 || rt_->hasHist()) {
+      throw std::invalid_argument("native_ego_history requires METEOR2 Gather ego_hist[32], acc[1]");
+    }
+    if (ego_mode_hysteresis_ != 0.f || !trigger_on_synchronized_cameras_) {
+      throw std::invalid_argument("native_ego_history requires synchronized cameras and pure argmax");
+    }
+  }
+  if (!route_topic.empty()) {
+    if (!rt_->has("route")) throw std::invalid_argument("engine has no route input");
+    route_sub_ = create_subscription<nav_msgs::msg::Path>(
+      route_topic, rclcpp::QoS(1).transient_local(),
+      [this](const nav_msgs::msg::Path::ConstSharedPtr msg) {
+        auto centerline = std::make_shared<Centerline>();
+        if (msg->header.frame_id == "map") {
+          for (const auto & waypoint : msg->poses) {
+            const auto & p = waypoint.pose.position;
+            if (!std::isfinite(p.x) || !std::isfinite(p.y)) {
+              centerline->clear();
+              break;
+            }
+            centerline->push_back({p.x, p.y});
+          }
+        }
+        RCLCPP_INFO(get_logger(), "METEOR route: %zu centerline points", centerline->size());
+        std::lock_guard<std::mutex> lk(mtx_);
+        centerline_ = centerline;
+        route_stamp_ns_ = rclcpp::Time(msg->header.stamp).nanoseconds();
+      });
+  }
   if (rt_->has("depth_logit")) {
     // shortcut: bin range fixed to meteor2_gather.param.yaml (64 log bins over [1.5, 90] m); read it
     // from the param.yaml when another depth_logit model appears
@@ -210,6 +251,11 @@ MeteorNode::MeteorNode(const rclcpp::NodeOptions & options)
   latest_images_.resize(n_cams_);
   camera_infos_.resize(n_cams_);
   calib_.resize(n_cams_);
+  auto image_qos = rmw_qos_profile_sensor_data;
+  if (declare_parameter<bool>("reliable_images", false)) {
+    image_qos.reliability = RMW_QOS_POLICY_RELIABILITY_RELIABLE;
+    image_qos.depth = native_ego_history_ ? kQueueDepth : 2;
+  }
   for (size_t i = 0; i < n_cams_; ++i) {
     auto group = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
     camera_groups_.push_back(group);
@@ -218,9 +264,9 @@ MeteorNode::MeteorNode(const rclcpp::NodeOptions & options)
     image_subs_.push_back(image_transport::create_subscription(
       this, image_topics[i],
       [this, i](const sensor_msgs::msg::Image::ConstSharedPtr & m) { on_image(i, m); }, transport,
-      rmw_qos_profile_sensor_data, so));
+      image_qos, so));
     info_subs_.push_back(create_subscription<sensor_msgs::msg::CameraInfo>(
-      info_topics[i], rclcpp::SensorDataQoS(),
+      info_topics[i], native_ego_history_ ? rclcpp::QoS(rclcpp::KeepLast(image_qos.depth), image_qos) : rclcpp::SensorDataQoS(),
       [this, i](const sensor_msgs::msg::CameraInfo::ConstSharedPtr m) { on_camera_info(i, m); },
       so));
   }
@@ -229,6 +275,9 @@ MeteorNode::MeteorNode(const rclcpp::NodeOptions & options)
   const auto vel_topic = declare_parameter<std::string>("input.velocity_topic");
   const auto vel_type = declare_parameter<std::string>("velocity_topic_type");
   // every sample also feeds the ego-motion history (QoS depth 10: the history needs each sample)
+  if (native_ego_history_ && vel_type != "odometry") {
+    throw std::invalid_argument("native_ego_history requires odometry in the map frame");
+  }
   if (vel_type == "velocity_report") {
     velocity_report_sub_ = create_subscription<autoware_vehicle_msgs::msg::VelocityReport>(
       vel_topic, rclcpp::QoS(10),
@@ -238,6 +287,11 @@ MeteorNode::MeteorNode(const rclcpp::NodeOptions & options)
   } else if (vel_type == "odometry") {
     odometry_sub_ = create_subscription<nav_msgs::msg::Odometry>(
       vel_topic, rclcpp::QoS(10), [this](const nav_msgs::msg::Odometry::ConstSharedPtr m) {
+        if (native_ego_history_ && (m->header.frame_id != "map" || m->child_frame_id != base_frame_)) {
+          RCLCPP_ERROR_THROTTLE(get_logger(), *get_clock(), 2000,
+            "Native odometry must be map -> %s", base_frame_.c_str());
+          return;
+        }
         const auto & p = m->pose.pose;
         const double pose[3] = {p.position.x, p.position.y, tf2::getYaw(p.orientation)};
         push_ego_sample(
@@ -265,11 +319,16 @@ MeteorNode::MeteorNode(const rclcpp::NodeOptions & options)
 
   // --- outputs
   objects_pub_ = create_publisher<DetectedObjects>("~/output/objects", rclcpp::QoS(1));
-  trajectory_pub_ = create_publisher<Trajectory>("~/output/ego_trajectory", rclcpp::QoS(1));
+  const auto plan_qos = rclcpp::QoS(native_ego_history_ ? kQueueDepth : 1);
+  trajectory_pub_ = create_publisher<Trajectory>("~/output/ego_trajectory", plan_qos);
+  if (native_ego_history_) {
+    routed_pub_ = create_publisher<Trajectory>("~/output/routed_ego_trajectory", plan_qos);
+  }
   predicted_objects_pub_ =
     create_publisher<PredictedObjects>("~/output/predicted_objects", rclcpp::QoS(1));
   unknown_objects_pub_ = create_publisher<DetectedObjects>("~/output/unknown_objects", rclcpp::QoS(1));
   ego_command_pub_ = create_publisher<Float32MultiArrayStamped>("~/output/ego_command", rclcpp::QoS(1));
+  ego_modes_pub_ = create_publisher<Float32MultiArrayStamped>("~/debug/ego_modes", rclcpp::QoS(1));
   control_cmd_pub_ = create_publisher<Control>("~/output/control_cmd", rclcpp::QoS(1));
   twist_cmd_pub_ = create_publisher<geometry_msgs::msg::Twist>("~/output/twist_cmd", rclcpp::QoS(1));
   traffic_light_pub_ =
@@ -295,6 +354,9 @@ MeteorNode::MeteorNode(const rclcpp::NodeOptions & options)
     opt.engine_path.c_str(), meteor2_ ? "METEOR2" : "METEOR", n_cams_, img_w_, img_h_,
     anchor_camera_id_, use_lidar_ ? "on" : "off", opt.cuda_graph ? "on" : "off");
   worker_ = std::thread(&MeteorNode::worker_loop, this);
+  if (native_ego_history_) {
+    RCLCPP_INFO(get_logger(), "native_sync_ready cameras=%zu depth=%zu", n_cams_, kQueueDepth);
+  }
 }
 
 MeteorNode::~MeteorNode()
@@ -305,13 +367,28 @@ MeteorNode::~MeteorNode()
   }
   cv_.notify_all();
   if (worker_.joinable()) worker_.join();
+  if (native_queue_) {
+    std::lock_guard<std::mutex> lk(mtx_);
+    RCLCPP_INFO(get_logger(),
+      "native_sync_summary inferred=%zu routed=%zu dropped=%zu late=%zu duplicates=%zu pending=%zu",
+      inferred_, routed_, dropped_, native_queue_->late(), native_queue_->duplicates(),
+      native_queue_->size());
+  }
 }
 
 void MeteorNode::on_image(size_t cam, const sensor_msgs::msg::Image::ConstSharedPtr & msg)
 {
   {
     std::lock_guard<std::mutex> lk(mtx_);
+    if (native_queue_) {
+      notify_native(native_queue_->image(rclcpp::Time(msg->header.stamp).nanoseconds(), cam, msg));
+      return;
+    }
     latest_images_[cam] = msg;
+    if (trigger_on_synchronized_cameras_) {
+      schedule_synchronized_images();
+      return;
+    }
     if (cam != anchor_camera_id_) return;
     if (pending_) ++dropped_;  // keep newest: the unprocessed request is replaced
     pending_ = true;
@@ -322,7 +399,50 @@ void MeteorNode::on_image(size_t cam, const sensor_msgs::msg::Image::ConstShared
 void MeteorNode::on_camera_info(size_t cam, const sensor_msgs::msg::CameraInfo::ConstSharedPtr & msg)
 {
   std::lock_guard<std::mutex> lk(mtx_);
+  if (native_queue_) {
+    notify_native(native_queue_->info(rclcpp::Time(msg->header.stamp).nanoseconds(), cam, msg));
+    return;
+  }
   camera_infos_[cam] = msg;
+  if (trigger_on_synchronized_cameras_) {
+    schedule_synchronized_images();
+  }
+}
+
+void MeteorNode::notify_native(const std::optional<NativeQueue::Loss> & loss)
+{
+  if (loss) {
+    ++dropped_;
+    RCLCPP_WARN(get_logger(), "native_drop stamp_ns=%ld reason=queue_overflow missing=%zu",
+      loss->stamp_ns, loss->missing);
+  }
+  cv_.notify_one();
+}
+
+void MeteorNode::schedule_synchronized_images()
+{
+  const auto & anchor = latest_images_[anchor_camera_id_];
+  if (!anchor) return;
+  const rclcpp::Time stamp(anchor->header.stamp);
+  if (last_scheduled_stamp_ && stamp <= *last_scheduled_stamp_) return;
+
+  auto lo = stamp;
+  auto hi = stamp;
+  for (size_t i = 0; i < n_cams_; ++i) {
+    if (!latest_images_[i] || !camera_infos_[i]) return;
+    const rclcpp::Time image_stamp(latest_images_[i]->header.stamp);
+    lo = std::min(lo, image_stamp);
+    hi = std::max(hi, image_stamp);
+  }
+  if ((hi - lo).seconds() > max_camera_time_diff_) return;
+  if (!speed_ || std::abs((stamp - speed_->first).seconds()) > max_velocity_age_) return;
+
+  // Save the group before a callback from the next frame can replace one of its images.
+  if (pending_) ++dropped_;
+  scheduled_images_ = latest_images_;
+  last_scheduled_stamp_ = stamp;
+  pending_ = true;
+  cv_.notify_one();
 }
 
 bool MeteorNode::update_extrinsics(size_t cam, const std::string & frame)
@@ -391,13 +511,18 @@ void MeteorNode::push_ego_sample(
   const rclcpp::Time & stamp, float v, const double * pose, double yaw_rate)
 {
   std::lock_guard<std::mutex> lk(mtx_);
+  if (native_queue_ && speed_ && stamp <= speed_->first) {
+    RCLCPP_WARN(get_logger(), "native_odometry_rejected stamp_ns=%ld reason=nonmonotonic",
+      stamp.nanoseconds());
+    return;
+  }
   speed_ = std::make_pair(stamp, v);
   const double t = stamp.seconds();
   auto & h = ego_hist_;
   // time went back (bag restart) or a gap longer than one history row: start over
   if (!h.empty() && (t <= h.back().t || t - h.back().t > 0.5)) h.clear();
   if (pose) {
-    h.push_back({t, pose[0], pose[1], pose[2], v});
+    h.push_back({t, pose[0], pose[1], pose[2], v, stamp.nanoseconds()});
   } else if (h.empty()) {
     h.push_back({t, 0.0, 0.0, 0.0, v});
   } else {
@@ -410,6 +535,11 @@ void MeteorNode::push_ego_sample(
     h.push_back({t, b.x + ds * std::cos(ym), b.y + ds * std::sin(ym), yaw, v});
   }
   while (h.size() > 2 && h[1].t < t - 5.0) h.erase(h.begin());  // keep >= 4.5 s (ego_hist rows)
+  if (native_queue_) {
+    cv_.notify_one();
+  } else if (trigger_on_synchronized_cameras_) {
+    schedule_synchronized_images();
+  }
 }
 
 bool MeteorNode::raster_cloud(const rclcpp::Time & stamp, std::vector<float> & out)
@@ -455,14 +585,42 @@ void MeteorNode::worker_loop()
   while (true) {
     std::vector<sensor_msgs::msg::Image::ConstSharedPtr> imgs;
     std::vector<sensor_msgs::msg::CameraInfo::ConstSharedPtr> infos;
-    uint64_t dropped = 0;
+    uint64_t dropped = 0, late = 0, duplicates = 0;
+    size_t queued = 0;
+    int64_t exposure_ns = 0;
+    double wait_ms = 0.;
+    std::vector<EgoSample> hist;
+    std::shared_ptr<const Centerline> path;
     {
       std::unique_lock<std::mutex> lk(mtx_);
-      cv_.wait(lk, [this] { return pending_ || stop_; });
+      cv_.wait(lk, [this] {
+        return stop_ || pending_ ||
+               (native_queue_ && speed_ && native_queue_->can_take(speed_->first.nanoseconds()));
+      });
       if (stop_) return;
-      pending_ = false;
-      imgs = latest_images_;
-      infos = camera_infos_;
+      if (native_queue_) {
+        auto batch = native_queue_->take();
+        exposure_ns = batch.stamp_ns;
+        hist = synchronized_history(ego_hist_, exposure_ns);
+        if (batch.missing || hist.empty()) {
+          ++dropped_;
+          RCLCPP_WARN(get_logger(), "native_drop stamp_ns=%ld reason=%s missing=%zu",
+            exposure_ns, batch.missing ? "camera_group" : "odometry", batch.missing);
+          continue;
+        }
+        imgs = std::move(batch.images);
+        infos = std::move(batch.infos);
+        if (route_stamp_ns_ <= exposure_ns) path = centerline_;
+        queued = native_queue_->size();
+        late = native_queue_->late();
+        duplicates = native_queue_->duplicates();
+        wait_ms = std::chrono::duration<double, std::milli>(
+          NativeQueue::Clock::now() - batch.first).count();
+      } else {
+        pending_ = false;
+        imgs = trigger_on_synchronized_cameras_ ? scheduled_images_ : latest_images_;
+        infos = camera_infos_;
+      }
       dropped = dropped_;
     }
     const auto t0 = std::chrono::steady_clock::now();
@@ -491,6 +649,11 @@ void MeteorNode::worker_loop()
       bool calib_ready = true;
       for (size_t i = 0; i < n_cams_; ++i) {
         auto & c = calib_[i];
+        if (native_ego_history_ && (
+            imgs[i]->header.frame_id != infos[i]->header.frame_id ||
+            imgs[i]->width != infos[i]->width || imgs[i]->height != infos[i]->height)) {
+          throw std::runtime_error("CameraInfo mismatch on slot " + std::to_string(i));
+        }
         if (!c.ready) {
           std::array<double, 9> k;
           std::array<double, 12> p;
@@ -500,6 +663,12 @@ void MeteorNode::worker_loop()
             k, p, static_cast<int>(infos[i]->width), static_cast<int>(infos[i]->height), img_w_,
             img_h_);
           c.ready = update_extrinsics(i, infos[i]->header.frame_id);
+          // TF static discovery is independent of the image subscriptions.
+          while (!c.ready && native_ego_history_ &&
+                 std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(200)) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            c.ready = update_extrinsics(i, infos[i]->header.frame_id);
+          }
         }
         calib_ready = calib_ready && c.ready;
         if (imgs[i]->width != infos[i]->width || imgs[i]->height != infos[i]->height) {
@@ -510,29 +679,61 @@ void MeteorNode::worker_loop()
         std::copy(c.K.begin(), c.K.end(), K.begin() + i * 9);
         std::copy(c.T_cam_ego.begin(), c.T_cam_ego.end(), Tc.begin() + i * 16);
       }
-      if (!calib_ready) continue;
+      if (!calib_ready) {
+        if (native_ego_history_) throw std::runtime_error("missing static camera TF");
+        continue;
+      }
 
-      const auto v0 = latest_speed(stamp);
+      std::optional<float> v0;
+      if (native_ego_history_) {
+        v0 = static_cast<float>(hist.back().v);
+      } else {
+        v0 = latest_speed(stamp);
+      }
       if (!v0) {
         RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "no ego speed within %.2f s", max_velocity_age_);
         continue;
       }
-      if (!fill_image_slot(imgs)) continue;
+      if (!fill_image_slot(imgs)) {
+        if (native_ego_history_) throw std::runtime_error("image conversion");
+        continue;
+      }
       const bool have_lidar = use_lidar_ && raster_cloud(stamp, lidar);
-      // METEOR2 ego-motion inputs; route stays zero (= no route: no route source wired yet)
+      if (route_sub_) {
+        if (!native_ego_history_) {
+          std::lock_guard<std::mutex> lk(mtx_);
+          path = centerline_;
+        }
+        route_input_.fill(0.f);
+        if (path && path->size() >= 2) {
+          if (native_ego_history_) {
+            // This exact odometry pose is also the bridge's map -> base_link TF.
+            // Do not race a second DDS stream or interpolate through future poses.
+            const auto & pose = hist.back();
+            route_input_ = route_features(*path, pose.x, pose.y, pose.yaw);
+          } else {
+            const auto pose = tf_buffer_.lookupTransform("map", base_frame_, stamp).transform;
+            route_input_ = route_features(
+              *path, pose.translation.x, pose.translation.y, tf2::getYaw(pose.rotation));
+          }
+        }
+        rt_->setInput("route", route_input_.data(), route_input_.size());
+      }
+      // METEOR2 ego-motion inputs
+      std::array<float, 32> eh{};
+      float acc = 0.f;
       if (rt_->has("ego_hist") || rt_->has("acc")) {
-        std::vector<EgoSample> hist;
-        {
+        if (!native_ego_history_) {
           std::lock_guard<std::mutex> lk(mtx_);
           hist = ego_hist_;
         }
         if (rt_->has("ego_hist")) {
-          const auto eh = ego_history(hist, stamp.seconds());
+          eh = ego_history(hist, stamp.seconds());
           rt_->setInput("ego_hist", eh.data(), eh.size());
         }
         if (rt_->has("acc")) {
-          const float a = causal_acc(hist, stamp.seconds());
-          rt_->setInput("acc", &a, 1);
+          acc = causal_acc(hist, stamp.seconds());
+          rt_->setInput("acc", &acc, 1);
         }
       }
 
@@ -544,7 +745,32 @@ void MeteorNode::worker_loop()
       std_msgs::msg::Header header;
       header.stamp = stamp;
       header.frame_id = base_frame_;
+      const bool full_history = !hist.empty() && hist.back().t - hist.front().t >= 4.5 - 1e-6;
+      routed_ready_ = native_ego_history_ && full_history && route_input_.back() == 1.f;
       publish(header, out, infos, K, Tc);
+      if (native_ego_history_) {
+        ++inferred_;
+        if (routed_ready_) ++routed_;
+        std::ostringstream audit;
+        audit.precision(9);
+        audit << "{\"stamp_ns\":" << stamp.nanoseconds() << ",\"samples\":" << hist.size()
+              << ",\"full_history\":" << std::boolalpha << full_history
+              << ",\"routed_ready\":" << routed_ready_ << ",\"queued\":" << queued
+              << ",\"dropped\":" << dropped << ",\"wait_ms\":" << wait_ms
+              << ",\"late\":" << late << ",\"duplicates\":" << duplicates
+              << ",\"odometry_ns\":" << hist.back().stamp_ns
+              << ",\"age_s\":" << stamp.seconds() - hist.back().t
+              << ",\"span_s\":" << hist.back().t - hist.front().t
+              << ",\"v0\":" << *v0 << ",\"acc\":" << acc << ",\"ego_hist\":[";
+        for (size_t i = 0; i < eh.size(); ++i) audit << (i ? "," : "") << eh[i];
+        audit << "],\"route\":[";
+        for (size_t i = 0; i < route_input_.size(); ++i) audit << (i ? "," : "") << route_input_[i];
+        audit << "],\"ego\":[";
+        const float * raw = f32(out, "ego");
+        for (size_t i = 0; i < rt_->elemsOf("ego"); ++i) audit << (i ? "," : "") << raw[i];
+        audit << "],\"mode\":" << prev_ego_mode_ << "}";
+        RCLCPP_INFO(get_logger(), "native_io %s", audit.str().c_str());
+      }
 
       const auto t3 = std::chrono::steady_clock::now();
       const auto msf = [](auto a, auto b) {
@@ -559,7 +785,13 @@ void MeteorNode::worker_loop()
       publish_debug(latency_pub_, stamp, (now() - stamp).seconds() * 1e3);
       publish_debug(dropped_pub_, stamp, static_cast<double>(dropped));
     } catch (const std::exception & e) {
-      RCLCPP_ERROR_THROTTLE(get_logger(), *get_clock(), 2000, "inference step failed: %s", e.what());
+      if (native_ego_history_) {
+        std::lock_guard<std::mutex> lk(mtx_);
+        ++dropped_;
+        RCLCPP_ERROR(get_logger(), "native_drop stamp_ns=%ld reason=%s", exposure_ns, e.what());
+      } else {
+        RCLCPP_ERROR_THROTTLE(get_logger(), *get_clock(), 2000, "inference step failed: %s", e.what());
+      }
     }
   }
 }
@@ -877,7 +1109,7 @@ void MeteorNode::publish_maps(const std_msgs::msg::Header & header, const OutMap
     } else {
       lane = u8(out, "lane");
     }
-    auto g = make_grid(header, H, W, 160.f / H);
+    auto g = make_grid(header, H, W, {160.f / H, -80.0, -50.0});
     for (int r = 0; r < H; ++r) {
       for (int c = 0; c < W; ++c) {
         g.data[grid_index(r, c, H, W)] = static_cast<int8_t>(lane[static_cast<size_t>(r) * W + c]);
@@ -892,7 +1124,7 @@ void MeteorNode::publish_maps(const std_msgs::msg::Header & header, const OutMap
     const int H = static_cast<int>(s[2]), W = static_cast<int>(s[3]);
     std::vector<float> buf;
     const float * risk = as_f32(out, "risk", buf);
-    auto g = make_grid(header, H, W, 160.f / H);
+    auto g = make_grid(header, H, W, kRiskGrid);
     for (int r = 0; r < H; ++r) {
       for (int c = 0; c < W; ++c) {
         g.data[grid_index(r, c, H, W)] =
@@ -962,7 +1194,15 @@ void MeteorNode::publish_ego(const std_msgs::msg::Header & header, const OutMap 
   const float * logits = ego + kEgoModes * kEgoWaypoints * 2;
   const int mode = select_ego_mode(logits, kEgoModes, prev_ego_mode_, ego_mode_hysteresis_);
   prev_ego_mode_ = mode;
-  if (trajectory_pub_->get_subscription_count() > 0) {
+  if (ego_modes_pub_->get_subscription_count() > 0 && out.count("ego_path_6s")) {
+    const auto * paths = f32(out, "ego_path_6s");
+    auto modes = softmax(logits, kEgoModes);
+    const auto length = out.at("ego_path_6s").shape[2];
+    modes.insert(modes.end(), paths, paths + kEgoModes * length * 2);
+    ego_modes_pub_->publish(make_array(
+      header.stamp, "p_mode0,p_mode1,p_mode2,xy[3][12][2]", std::move(modes)));
+  }
+  if (native_ego_history_ || trajectory_pub_->get_subscription_count() > 0) {
     // METEOR2: the selected candidate extended to 6 s, "ego_path_6s" [1, 3, 12, 2] (points 0..5 = the 3 s path)
     const bool six = out.count("ego_path_6s") != 0;
     const int n_wp = six ? static_cast<int>(out.at("ego_path_6s").shape[2]) : kEgoWaypoints;
@@ -988,6 +1228,7 @@ void MeteorNode::publish_ego(const std_msgs::msg::Header & header, const OutMap 
       py = y;
     }
     trajectory_pub_->publish(traj);
+    if (routed_ready_) routed_pub_->publish(traj);
   }
   // steer [rad], accel [m/s^2], brake probability (ch 39..41) + selected mode and mode probs
   if (ego_command_pub_->get_subscription_count() > 0 && out.at("ego").shape.back() >= 42) {

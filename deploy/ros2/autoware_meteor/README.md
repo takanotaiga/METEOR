@@ -48,7 +48,7 @@ slower (infer 47 ms vs 32 ms). Use the Gather form only: the NPU form has no `K`
 
 | METEOR2 ONNX | Inputs | Use |
 |---|---|---|
-| `meteor2_gather.onnx` | `imgs [1,8,3,648,1152]` u8, `K`, `T_cam_ego`, `v0`, `acc [1,1]`, `ego_hist [1,32]`, `route [1,13]` | camera only; `route` stays zero (no route) |
+| `meteor2_gather.onnx` | `imgs [1,8,3,648,1152]` u8, `K`, `T_cam_ego`, `v0`, `acc [1,1]`, `ego_hist [1,32]`, `route [1,13]` | camera only with optional route guidance |
 
 METEOR v157 (fp16, ~10 min, one time):
 
@@ -112,7 +112,7 @@ The node keys on the engine's tensors, so one build runs both models. What chang
 |---|---|---|
 | Engine | `meteor_v157c3Z[_lidar]_fp16.engine` | `meteor2_gather_mixed.engine` (`meteor_infer --mixed`; plain fp16 is wrong, see Engine) |
 | Image input | 768×432 | 1152×648 (`INTER_CUBIC` up, `INTER_AREA` down); `K` scaled to the engine size |
-| Ego input | `v0` | `v0`, `acc` (causal, 0.4 s), `ego_hist` (8 × (speed, accel, yaw rate, curvature) at t − 0.5 k s), `route` (zeros) |
+| Ego input | `v0` | `v0`, `acc` (causal, 0.4 s), `ego_hist` (8 × (speed, accel, yaw rate, curvature) at t − 0.5 k s), `route` (defaults to zeros) |
 | Velocity topic | `VelocityReport` | `Odometry` `/localization/kinematic_state` (default; pose-based history, as in training) or `VelocityReport` (history dead-reckoned from `heading_rate`) |
 | LiDAR | optional (`lidar_bev`) | none (`use_lidar: false`) |
 | 3D boxes | 3×3 peaks, yaw = atan2 | 5×5 peaks, yaw = ½ atan2 (box axis): `orientation_availability` SIGN_UNKNOWN |
@@ -159,35 +159,50 @@ Camera slot order (fixed by training): 0 `CAM_FRONT_WIDE`, 1 `CAM_FRONT_LEFT`, 2
   curvature / 0.1) from the poses at t − 0.5 k (`bevlane/dataset.py` `rmap_inputs`); `acc` = (v(t) −
   v(t − 0.4 s)) / 0.4 s (`causal_acc`). With `Odometry` the poses are `pose.pose`; with `VelocityReport`
   they are dead-reckoned from `longitudinal_velocity` and `heading_rate` (an approximation: on valday
-accel −0.09 m/s², 6 s path ≤ 0.35 m vs the pose-based history). Rows without history are
-  zero (the first 4.5 s after start, or after a gap > 0.5 s / time going back). `route` is always zero.
+  accel −0.09 m/s², 6 s path ≤ 0.35 m vs the pose-based history). Rows without history are
+  zero (the first 4.5 s after start, or after a gap > 0.5 s / time going back).
+- **Route** (METEOR2 only). Setting `input.route_topic` enables a latched centerline in the map frame.
+  Each image set uses the camera timestamp to look up the ego pose. The node projects the pose
+  onto the centerline, samples six distances along it, and divides the ego-frame coordinates by ten.
+  Beyond the end, the centerline continues along its last direction, following the training convention.
+  An absent or empty route gives thirteen zeros.
 - **Point cloud**: any `PointCloud2` with float32 `x`, `y`, `z` fields (other fields ignored), in any
   frame with a TF to `base_link`. One sweep. Rasterised on the CPU into 400×250 cells of 0.4 m (±80 m
   ahead/behind, ±50 m lateral), z clipped to [−1, 4] m: log1p(count), max z, mean z, occupancy. The cloud
   is used if its stamp is within `max_lidar_time_diff` of the camera set; otherwise the node runs
   camera-only.
-- **Sync**: inference is triggered by camera `anchor_camera_id` (pick the camera that arrives last).
+- **Default sync**: inference is triggered by camera `anchor_camera_id` (pick the camera that arrives last).
   The set is rejected if the camera stamps span more than `max_camera_time_diff`. One frame is
   pending at most; older ones are dropped (`~/debug/dropped_frames`).
+- **Exact sync for native evaluation** (`native_ego_history: true`) requires
+  `trigger_on_synchronized_cameras: true`, `ego_mode_hysteresis: 0.0` and odometry
+  with parent frame `map` and child frame `base_frame`. Send all images, a
+  CameraInfo per slot and odometry at identical nanosecond stamps. A bounded
+  FIFO holds four exposures and preserves complete sets during callback skew.
+  Route projection uses that exposure's odometry pose. The worker publishes
+  each raw prediction and sends a copy to the routed topic only after 4.5 s
+  of causal history and a valid navigation input. Read the `native_io` JSON
+  log for timestamps, queue depth, losses, input tensors and readiness.
+  The native gate does not modify any candidate.
 
 ## Outputs
 
 All under the node namespace (`/meteor/...` with the default launch). BEV outputs are in `base_link`
-(x forward, y left), per-camera outputs in the camera frame. A topic is computed only while it has a
-subscriber.
+(x forward, y left), per-camera outputs in the camera frame. The native evaluation publishes the raw trajectory on every inference. Optional heads are computed only while subscribed.
 
 | Topic | Type | Content |
 |---|---|---|
 | `~/output/objects` | `autoware_perception_msgs/DetectedObjects` | 3D boxes, CAR (vehicle) / PEDESTRIAN (VRU), height from `box_height`; stationary → `has_twist` with zero twist; METEOR2: `orientation_availability` SIGN_UNKNOWN (yaw = box axis) |
 | `~/output/predicted_objects` | `autoware_perception_msgs/PredictedObjects` | same boxes + 3 predicted paths (6 waypoints, 0.5 s step) with mode confidences; random UUIDs (not tracked) |
 | `~/output/unknown_objects` | `autoware_perception_msgs/DetectedObjects` | 2D "obstacle" boxes lifted to BEV with predicted depth, label UNKNOWN |
+| `~/output/routed_ego_trajectory` | `autoware_planning_msgs/Trajectory` | Native evaluation only. A copy of the raw prediction when the full history and navigation inputs are present. |
 | `~/output/ego_trajectory` | `autoware_planning_msgs/Trajectory` | selected ego plan, 0.5 s step: METEOR2 13 points (0…6 s, `ego_path_6s`), v157 7 points (0…3 s) |
 | `~/output/ego_command` | `autoware_internal_debug_msgs/Float32MultiArrayStamped` | `[steer_rad, accel_mps2, brake_prob, mode, p_mode0, p_mode1, p_mode2]` (names in `layout.dim[0].label`) |
 | `~/output/control_cmd` | `autoware_control_msgs/Control` | same command for Autoware control: `lateral.steering_tire_angle` = steer (rad, left +), `longitudinal.acceleration` = accel (m/s², negative = braking), `longitudinal.velocity` = mean speed of the selected plan over its first 0.5 s; rotation rate / jerk undefined. Brake probability only on `ego_command` |
 | `~/output/twist_cmd` | `geometry_msgs/Twist` (unstamped) | `linear.x` = same velocity as `control_cmd`, `angular.z` = velocity × curvature of the arc from the origin (tangent to +x) through the plan's first waypoint, `2y/(x²+y²)` (rad/s, no wheelbase needed) |
 | `~/output/traffic_light` | `tier4_perception_msgs/TrafficLightArray` | ego-relevant light: one CAR light, `traffic_light_id` 0 (no map id), one CIRCLE / SOLID_ON element, color GREEN / AMBER / RED, confidence = softmax prob; empty `signals` when the network says "no light" |
 | `~/output/lane_map` | `nav_msgs/OccupancyGrid` | BEV class id per 0.2 m cell (800×500, origin (−80, −50)): 0 background, 1 road, 2 sidewalk, 3 crosswalk, 4 laneline, 5 stopline, 6 road_edge, 7 marking, 8 parking |
-| `~/output/risk_map` | `nav_msgs/OccupancyGrid` | area risk 0..100 (sigmoid × 100), 0.4 m cells |
+| `~/output/risk_map` | `nav_msgs/OccupancyGrid` | area risk 0..100 (sigmoid × 100), 0.2 m cells (400×250, origin (−40, −25)) as in [the training target](../../../bevlane/risk_field.py) |
 | `~/output/occupancy` | `sensor_msgs/PointCloud2` | occupied voxel centres: `x, y, z, confidence` (float32), `label` (uint8, class 1..9); 0.4 m voxels, ±40 m, z −1…5.4 m |
 | `~/output/camera{i}/objects` | `tier4_perception_msgs/DetectedObjectsWithFeature` | 2D boxes (ROI in `CameraInfo` pixels); car/truck/bus/bicycle/motorcycle/pedestrian mapped, other classes UNKNOWN, road_paint hidden |
 | `~/output/camera{i}/seg_mask` | `sensor_msgs/Image` mono8, METEOR2 162×288 (v157 108×192) | 21-class image segmentation (argmax; METEOR2: argmax of `seg2d_logit` on the CPU) |
@@ -196,6 +211,7 @@ subscriber.
 | `~/debug/pipeline_latency_ms` | same | now − camera stamp |
 | `~/debug/dropped_frames` | same | camera sets dropped so far |
 | `~/debug/stage_time_ms` | `Float32MultiArrayStamped` | `[preprocess, infer, publish, total]` (infer = wall time of `MeteorRT::infer`: H2D + engine + D2H) |
+| `~/debug/ego_modes` | `Float32MultiArrayStamped` | METEOR2 probabilities for the three modes followed by their ego-frame (x, y) waypoints in metres, flattened in mode and time order (3 × 12 × 2) |
 
 ## Parameters
 
@@ -209,6 +225,10 @@ subscriber.
 | `gpu_id` | `0` | |
 | `image_transport` | `raw` | or `compressed` |
 | `anchor_camera_id` | `0` | slot that triggers inference |
+| `trigger_on_synchronized_cameras` | `false` | for single-pass replay, schedule when a synchronized camera group and ego speed are available, and use the anchor slot for the trajectory timestamp |
+| `reliable_images` | `false` | Request reliable image delivery. Native evaluation retains four messages per slot and requires reliable CameraInfo as well. Legacy mode retains two images per slot. |
+| `native_ego_history` | `false` | Require the 32-value METEOR2 ego history and acceleration bindings, exact synchronized odometry, images and CameraInfo with pure argmax. Emit a `native_io` JSON record per inference giving the input history, route, native ego logits, waypoints and selected mode. |
+| `input.route_topic` | empty | METEOR2 only. Subscribe to a transient-local `nav_msgs/Path` in `map` and use the camera-time `map` to `base_link` transform to express the 5, 10, 15, 20, 30 and 50 m lookaheads in ego coordinates. An empty path clears the route. |
 | `max_camera_time_diff` | `0.05` s | camera set sync tolerance |
 | `velocity_topic_type` | `odometry` | or `velocity_report` |
 | `max_velocity_age` | `0.5` s | |
@@ -314,8 +334,7 @@ ros2 bag play data/bags_meteor2/arterial_day --delay 2
   `pipeline_latency_ms` is meaningless on bag replay.
 - Objects are not tracked (random UUIDs per frame); `traffic_light` has no map id.
 - Whether `base_link` equals the training ego origin is not verified.
-- METEOR2 `route` input is always zero (no route source wired; the model card says it works without).
-  Behaviour of the ego path during the first 4.5 s (partial history) is not characterised by the model card.
+- Behaviour of the ego path during the first 4.5 s (partial history) is not characterised by the model card.
 - The test bags' `Odometry` is the scene pose at 5 Hz; a real localization runs at a higher rate (handled,
   the history interpolates) but was not tested.
 - Not tested: an engine with N ≠ 8 cameras, `compressed` transport, real (non-synthesized) LiDAR, INT8 / Orin.
