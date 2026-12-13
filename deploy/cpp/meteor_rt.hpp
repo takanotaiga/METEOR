@@ -25,6 +25,7 @@
 
 #include <array>
 #include <cstdint>
+#include <cstring>
 #include <map>
 #include <set>
 #include <stdexcept>
@@ -84,6 +85,17 @@ class MeteorRT {
   // pinned host buffer of imgs' size; fill it and pass it to infer() for the
   // zero-copy path (any other pointer is staged through slot 0)
   void* inputSlot(int i) { return inSlots_.at((size_t)i); }
+  // Replay diagnostic only. Call on the infer worker after a successful infer(),
+  // before reusing inputs. Verify CPU staging, not device execution or outputs.
+  bool matchesStagedFloatInput(const std::string& name, const float* data, size_t n) const {
+    if (!data || !n || !has(name) || elemsOf(name) != n ||
+        dtypeOf(name) != nvinfer1::DataType::kFLOAT || bytesOf(name) != n * sizeof(float) ||
+        eng_->getTensorIOMode(name.c_str()) != nvinfer1::TensorIOMode::kINPUT)
+      return false;
+    for (auto dim : shapeOf(name))
+      if (dim <= 0) return false;
+    return std::memcmp(hostBase_.at(name), data, bytesOf(name)) == 0;
+  }
   bool graphActive() const { return gexec_ != nullptr; }
 
   // imgsHost: contiguous [1,N,3,432,768] matching the engine's imgs dtype

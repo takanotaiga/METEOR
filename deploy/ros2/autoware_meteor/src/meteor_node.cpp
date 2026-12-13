@@ -1,5 +1,6 @@
 #include "autoware/meteor/meteor_node.hpp"
 
+#include "autoware/meteor/gather_dynamic_receipt.hpp"
 #include "autoware/meteor/gather_image_pack.hpp"
 #include "autoware/meteor/gather_image_receipt.hpp"
 
@@ -226,6 +227,8 @@ MeteorNode::MeteorNode(const rclcpp::NodeOptions & options)
       throw std::invalid_argument("native_ego_history requires synchronized cameras and pure argmax");
     }
   }
+  gather_dynamic_receipt_stamp_ns_ = gather_dynamic_stamp(
+    declare_parameter<int64_t>("gather_dynamic_receipt_stamp_ns", 0), strict, !route_topic.empty());
   if (!route_topic.empty()) {
     if (!rt_->has("route")) throw std::invalid_argument("engine has no route input");
     route_sub_ = create_subscription<nav_msgs::msg::Path>(
@@ -642,6 +645,7 @@ void MeteorNode::worker_loop()
     uint64_t dropped = 0, late = 0, duplicates = 0;
     size_t queued = 0;
     int64_t exposure_ns = 0;
+    int64_t receipt_route_ns = 0;
     double wait_ms = 0.;
     std::vector<EgoSample> hist;
     std::shared_ptr<const Centerline> path;
@@ -667,6 +671,10 @@ void MeteorNode::worker_loop()
         imgs = std::move(batch.images);
         infos = std::move(batch.infos);
         if (route_stamp_ns_ <= exposure_ns) path = centerline_;
+        if (gather_dynamic_receipt_stamp_ns_ > 0 && exposure_ns == gather_dynamic_receipt_stamp_ns_ &&
+            path && path->size() >= 2) {
+          receipt_route_ns = route_stamp_ns_;  // same locked snapshot as path, never the latest after infer
+        }
         queued = native_queue_->size();
         late = native_queue_->late();
         duplicates = native_queue_->duplicates();
@@ -869,6 +877,22 @@ void MeteorNode::worker_loop()
         for (size_t i = 0; i < rt_->elemsOf("ego"); ++i) audit << (i ? "," : "") << raw[i];
         audit << "],\"mode\":" << prev_ego_mode_ << "}";
         RCLCPP_INFO(get_logger(), "native_io %s", audit.str().c_str());
+        if (gather_dynamic_receipt_stamp_ns_ > 0 && exposure_ns == gather_dynamic_receipt_stamp_ns_) {
+          // No new stream operations. A rejected diagnostic must not count as a dropped inference.
+          try {
+            const auto receipt = gather_dynamic_receipt(
+              gather_dynamic_receipt_stamp_ns_,
+              {stamp.nanoseconds(), hist.back().stamp_ns, hist.front().stamp_ns, receipt_route_ns,
+               hist.size(), path && path->size() >= 2, full_history, routed_ready_},
+              {&*v0, 1}, {&acc, 1}, {eh.data(), eh.size()}, {route_input_.data(), route_input_.size()},
+              [this](const char * name, const float * values, size_t count) {
+                return rt_->matchesStagedFloatInput(name, values, count);
+              });
+            RCLCPP_INFO(get_logger(), "gather_dynamic_receipt %s", receipt.c_str());
+          } catch (const std::exception & e) {
+            RCLCPP_WARN(get_logger(), "Dynamic receipt rejected: %s", e.what());
+          }
+        }
       }
 
       const auto t3 = std::chrono::steady_clock::now();
