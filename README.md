@@ -2,6 +2,8 @@
 
 # ☄️ METEOR
 
+[Workspace documentation](https://github.com/takanotaiga/meteor-carla-ws/blob/main/docs/DOCS_MAP.md) · Local checkout: `../docs/METEOR/`
+
 ### **M**ulti-task **E**stimation of **T**raffic **E**lements, **O**bjects & **R**oads
 
 *Eight cameras (Co-MLOps DRS). One 54M-parameter network. Twelve driving tasks —
@@ -25,7 +27,7 @@ GPU stack down to a single camera on a low-power edge accelerator.**
 [![Author](https://img.shields.io/badge/authored_by-Claude_Fable_5-cc785c)]()
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
-<img src="docs/media/meteor2_gather_demo.gif" width="880" alt="METEOR2 demo: 8 cameras, depth, BEV map with 3D boxes, 6-second ego path and 3D occupancy"/>
+<img src="https://github.com/takanotaiga/meteor-carla-ws/raw/main/docs/METEOR/media/meteor2_gather_demo.gif" width="880" alt="METEOR2 demo: 8 cameras, depth, BEV map with 3D boxes, 6-second ego path and 3D occupancy"/>
 
 *METEOR2, Gather form (8 cameras at 648×1152 plus ego-motion history; no HD map, LiDAR or radar) on four of the
 published demo scenes, none of which is in its training set: metric depth for every camera, the BEV road /
@@ -126,7 +128,7 @@ graph is standard ONNX operators with static shapes. The same weights family exi
   split only** (6 ring cameras). It keeps the camera-only interface and can optionally take an HD map,
   a lane-level navigation route and the ego-motion history through zero-initialised adapters (the
   fine-tune starts from the camera-only function). Results are [below](#results-on-kitscenes-public-benchmark);
-  the full path is in [docs/KITSCENES.md](docs/KITSCENES.md). KITScenes is CC BY-NC, so **KITScenes
+  the full path is in [KITSCENES.md](https://github.com/takanotaiga/meteor-carla-ws/blob/main/docs/METEOR/KITSCENES.md). KITScenes is CC BY-NC, so **KITScenes
   fine-tuned weights are research-only and are not released**; the code is.
 
 ### METEOR2 in two forms — Gather (GPU) and low-rank approximation (NPU), 6 s ego path, 3D occupancy
@@ -218,7 +220,7 @@ two forms for two targets:
 
 <div align="center">
 <!-- TODO: refresh media (new slot: METEOR2 Nano)
-<img src="docs/media/meteor2_nano.gif" width="880" alt="METEOR2 Nano, single front camera"/>
+<img src="https://github.com/takanotaiga/meteor-carla-ws/raw/main/docs/METEOR/media/meteor2_nano.gif" width="880" alt="METEOR2 Nano, single front camera"/>
 -->
 </div>
 
@@ -265,22 +267,22 @@ This project is an experiment in **full automation of an ML system**:
   round leaves an entry in an internal ledger; adoption is decided by **accuracy-per-millisecond**.
 
 <div align="center">
-<img src="docs/media/architecture.png" width="880" alt="METEOR architecture"/>
+<img src="https://github.com/takanotaiga/meteor-carla-ws/raw/main/docs/METEOR/media/architecture.png" width="880" alt="METEOR architecture"/>
 </div>
 
 ### Task-level detail diagrams
 
 | | |
 |---|---|
-| <img src="docs/media/detail_bev.png" alt="BEV generation"/> | <img src="docs/media/detail_temporal.png" alt="temporal memory"/> |
-| <img src="docs/media/detail_e2e.png" alt="E2E planning + guardrails"/> | <img src="docs/media/detail_heads.png" alt="perception heads"/> |
+| <img src="https://github.com/takanotaiga/meteor-carla-ws/raw/main/docs/METEOR/media/detail_bev.png" alt="BEV generation"/> | <img src="https://github.com/takanotaiga/meteor-carla-ws/raw/main/docs/METEOR/media/detail_temporal.png" alt="temporal memory"/> |
+| <img src="https://github.com/takanotaiga/meteor-carla-ws/raw/main/docs/METEOR/media/detail_e2e.png" alt="E2E planning + guardrails"/> | <img src="https://github.com/takanotaiga/meteor-carla-ws/raw/main/docs/METEOR/media/detail_heads.png" alt="perception heads"/> |
 
 Layer-level head architectures (channels / resolutions match `bevlane/model.py`):
 
-<img src="docs/media/headarch_geometry.png" alt="head architectures: geometry"/>
-<img src="docs/media/headarch_motion.png" alt="head architectures: motion and planning"/>
+<img src="https://github.com/takanotaiga/meteor-carla-ws/raw/main/docs/METEOR/media/headarch_geometry.png" alt="head architectures: geometry"/>
+<img src="https://github.com/takanotaiga/meteor-carla-ws/raw/main/docs/METEOR/media/headarch_motion.png" alt="head architectures: motion and planning"/>
 
-Details in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+Details in [ARCHITECTURE.md](https://github.com/takanotaiga/meteor-carla-ws/blob/main/docs/METEOR/ARCHITECTURE.md).
 
 ## The autolabel factory (powered by CoMET / [Co-MLOps](https://co-mlops.tier4.jp/))
 
@@ -288,12 +290,12 @@ Every supervision signal is distilled offline from raw recordings — LiDAR, ego
 2D panoptic masks and traffic-light autolabels — by a 17-stage, per-scene resumable pipeline:
 
 <div align="center">
-<img src="docs/media/groundtruth.gif" width="880" alt="auto-generated ground truth"/>
-<img src="docs/media/occ_gt.gif" width="880" alt="occupancy ground truth"/>
-<img src="docs/media/risk_gt.gif" width="880" alt="area risk field ground truth"/>
+<img src="https://github.com/takanotaiga/meteor-carla-ws/raw/main/docs/METEOR/media/groundtruth.gif" width="880" alt="auto-generated ground truth"/>
+<img src="https://github.com/takanotaiga/meteor-carla-ws/raw/main/docs/METEOR/media/occ_gt.gif" width="880" alt="occupancy ground truth"/>
+<img src="https://github.com/takanotaiga/meteor-carla-ws/raw/main/docs/METEOR/media/risk_gt.gif" width="880" alt="area risk field ground truth"/>
 </div>
 
-Highlights (full recipe in [docs/DATA_PIPELINE.md](docs/DATA_PIPELINE.md)):
+Highlights (full recipe in [DATA_PIPELINE.md](https://github.com/takanotaiga/meteor-carla-ws/blob/main/docs/METEOR/DATA_PIPELINE.md)):
 
 - **BEV lanes** — LiDAR × panoptic accumulation in the map frame, vectorised into connected
   polylines, re-rendered with hole filling; a consensus GT (`gt_cons`) across passes.
@@ -336,7 +338,7 @@ Public-benchmark numbers are reported on KITScenes and nuScenes, next.
 ## Results on KITScenes (public benchmark)
 
 METEOR2 fine-tuned on the KITScenes train split and evaluated on the **KITScenes val split, 202
-keyframes** (`bevlane/kitscenes_eval.py`; protocol in [docs/KITSCENES.md](docs/KITSCENES.md)).
+keyframes** (`bevlane/kitscenes_eval.py`; protocol in [KITSCENES.md](https://github.com/takanotaiga/meteor-carla-ws/blob/main/docs/METEOR/KITSCENES.md)).
 Trajectory errors in metres; the ground truth is the recorded 10 Hz future of each keyframe.
 
 | Model | Inputs | ADE@1s | ADE@2s | ADE@3s | FDE@3s |
@@ -360,7 +362,7 @@ on KITScenes train only. The `camonly` recipe of `finetune.sh` has not been re-r
 - The **ego history uses only past samples** (64 steps at 10 Hz before the keyframe).
 - The route is a lane-level corridor of Lanelet2 lanelets rebuilt from the recorded drive (a navigation
   oracle); the destination is the end of the sequence. Scenes listed in
-  `tools/kitscenes/route_unmatched_scenes.txt` get no route (see [docs/KITSCENES.md](docs/KITSCENES.md)).
+  `tools/kitscenes/route_unmatched_scenes.txt` get no route (see [KITSCENES.md](https://github.com/takanotaiga/meteor-carla-ws/blob/main/docs/METEOR/KITSCENES.md)).
 - Box metrics on KITScenes will be added together with the evaluation tool.
 
 ## Accuracy as sensors are added (nuScenes / KITScenes)
@@ -403,7 +405,7 @@ table above (202 keyframes, 30 points at 0.1 s, ADE@3s; the camera / radar rows 
 - The route is built from the logged drive and therefore contains future information.
 - The two datasets are not meant to be compared with each other.
 - Both datasets are non-commercial (nuScenes: CC BY-NC-SA 4.0; KITScenes: CC BY-NC).
-- Tooling: the KITScenes radar conversion is in `tools/kitscenes/` ([docs/KITSCENES.md](docs/KITSCENES.md) §2a) and
+- Tooling: the KITScenes radar conversion is in `tools/kitscenes/` ([KITSCENES.md](https://github.com/takanotaiga/meteor-carla-ws/blob/main/docs/METEOR/KITSCENES.md) §2a) and
   `bevlane/kitscenes_eval.py --radar` gives the trajectory columns; the nuScenes conversion tooling and the vehicle-AP
   evaluation tool are not yet in the repository.
 - KITScenes is CC BY-NC: these fine-tuned weights are research-only and are not released.
@@ -462,7 +464,7 @@ released model and the demo scenes are published under the Autoware Foundation o
 ### Reproduce the released model end to end
 
 Every step below was run on a workstation (one data-center GPU, TensorRT 8.6) with exactly these files; the
-full record with timings is in [REPRODUCE.md §8](docs/REPRODUCE.md#8-deployment--the-verified-release-path).
+full record with timings is in [REPRODUCE.md §8](https://github.com/takanotaiga/meteor-carla-ws/blob/main/docs/METEOR/REPRODUCE.md#8-deployment--the-verified-release-path).
 
 ```bash
 # 0. code + artefacts
@@ -511,7 +513,7 @@ python3 bevlane/convert_dtset.py --scenes scene_list.txt --workers 12
 python3 bevlane/make_consensus_gt.py --scenes scene_list.txt --workers 16
 
 # 2) Train / fine-tune (8 GPUs). The essential levers of the released recipe; task loss
-#    weights and the reasoning behind each flag are in docs/TRAINING.md
+#    weights and the reasoning behind each flag are in ../docs/METEOR/TRAINING.md
 METEOR_ZERO_HIST=1 torchrun --nproc_per_node=8 bevlane/train.py --model v52 --batch 2 --sync-bn \
   --epochs 3 --lr 5e-5 --train-list scene_list.txt --gt-key gt_cons --train-bg --aug \
   --paint-seg 2,3,4,5,6,7,8,13 --gt-valid --delta-stat --semantic-ego --freeze-ego \
@@ -537,7 +539,7 @@ python3 bevlane/dump_f3_cache.py <METEOR2 ckpt> scene_list.txt out/f3_cache
 python3 bevlane/train_f3.py --cache out/f3_cache --arm single --out out/f3_single
 METEOR_F3_HEAD=out/f3_single/best.pt python3 bevlane/closed_loop_eval.py --ckpt <METEOR2 ckpt> --list val.lst
 
-# 6) METEOR2 on KITScenes (public benchmark): download -> convert -> fine-tune -> evaluate (docs/KITSCENES.md)
+# 6) METEOR2 on KITScenes (public benchmark): download -> convert -> fine-tune -> evaluate (../docs/METEOR/KITSCENES.md)
 python3 tools/kitscenes/download_kitscenes.py --root /data/kitscenes --index <archive index csv> val train
 KITS_DL=/data/kitscenes HR=/data/kitscenes_hr bash tools/kitscenes/convert_all.sh
 INIT=<METEOR2 ckpt> VARIANT=full HR=/data/kitscenes_hr bash tools/kitscenes/finetune.sh     # full | nomap | camonly
@@ -546,8 +548,8 @@ METEOR_RMAP_ROUTE_DENY=tools/kitscenes/route_unmatched_scenes.txt \
 python3 bevlane/kitscenes_eval.py full=out/kits_ft/ckpt_kits_full/last.pt --hr-root /data/kitscenes_hr
 ```
 
-More recipes: [docs/TRAINING.md](docs/TRAINING.md) · [docs/DEMO.md](docs/DEMO.md) ·
-[docs/REPRODUCE.md](docs/REPRODUCE.md) · [docs/KITSCENES.md](docs/KITSCENES.md)
+More recipes: [TRAINING.md](https://github.com/takanotaiga/meteor-carla-ws/blob/main/docs/METEOR/TRAINING.md) · [DEMO.md](https://github.com/takanotaiga/meteor-carla-ws/blob/main/docs/METEOR/DEMO.md) ·
+[REPRODUCE.md](https://github.com/takanotaiga/meteor-carla-ws/blob/main/docs/METEOR/REPRODUCE.md) · [KITSCENES.md](https://github.com/takanotaiga/meteor-carla-ws/blob/main/docs/METEOR/KITSCENES.md)
 
 ## Repository layout
 
@@ -587,7 +589,7 @@ deploy/                  export + TensorRT runtimes
 tools/kitscenes/         KITScenes: download, conversion to the bevlane layout, auto-label box GT, fine-tune launcher,
                          radar points (kits_radar_extract.py, kits_radar_to_bevlane.py)
 hf/                      Hugging Face release: model / dataset cards, publish_to_hf.py, onnx_smoke_test.py
-docs/                    architecture / data pipeline / training / demo / quickstart / reproduce / KITScenes
+../docs/METEOR/          architecture / data pipeline / training / demo / quickstart / reproduce / KITScenes
 comlops-*.csv            2D taxonomies (21-class semantic, 10-class instance)
 out/                     created at run time for checkpoints, engines and videos (git-ignored)
 ```
@@ -622,13 +624,13 @@ If you use METEOR in your work, please cite it (see [CITATION.cff](CITATION.cff)
 
 | Doc | Contents |
 |---|---|
-| [QUICKSTART.md](docs/QUICKSTART.md) | shortest path from the published artefacts to an inference video |
-| [REPRODUCE.md](docs/REPRODUCE.md) | running this on another machine: environment, data layout, how a round is supervised, the verified release path (§8) |
-| [ARCHITECTURE.md](docs/ARCHITECTURE.md) | stage-by-stage tensor shapes, params & FLOPs, depth-gated IPM |
-| [DATA_PIPELINE.md](docs/DATA_PIPELINE.md) | the autolabel factory, taxonomies, quality gates |
-| [TRAINING.md](docs/TRAINING.md) | losses, curricula, rolling rounds, operational notes |
-| [DEMO.md](docs/DEMO.md) | demo tooling and video layouts |
-| [KITSCENES.md](docs/KITSCENES.md) | METEOR2 on KITScenes: conversion, radar points, fine-tune variants, evaluation protocol |
+| [QUICKSTART.md](https://github.com/takanotaiga/meteor-carla-ws/blob/main/docs/METEOR/QUICKSTART.md) | shortest path from the published artefacts to an inference video |
+| [REPRODUCE.md](https://github.com/takanotaiga/meteor-carla-ws/blob/main/docs/METEOR/REPRODUCE.md) | running this on another machine: environment, data layout, how a round is supervised, the verified release path (§8) |
+| [ARCHITECTURE.md](https://github.com/takanotaiga/meteor-carla-ws/blob/main/docs/METEOR/ARCHITECTURE.md) | stage-by-stage tensor shapes, params & FLOPs, depth-gated IPM |
+| [DATA_PIPELINE.md](https://github.com/takanotaiga/meteor-carla-ws/blob/main/docs/METEOR/DATA_PIPELINE.md) | the autolabel factory, taxonomies, quality gates |
+| [TRAINING.md](https://github.com/takanotaiga/meteor-carla-ws/blob/main/docs/METEOR/TRAINING.md) | losses, curricula, rolling rounds, operational notes |
+| [DEMO.md](https://github.com/takanotaiga/meteor-carla-ws/blob/main/docs/METEOR/DEMO.md) | demo tooling and video layouts |
+| [KITSCENES.md](https://github.com/takanotaiga/meteor-carla-ws/blob/main/docs/METEOR/KITSCENES.md) | METEOR2 on KITScenes: conversion, radar points, fine-tune variants, evaluation protocol |
 
 ### Silent failures we learned to test for
 
@@ -639,8 +641,8 @@ road area; code not synced to the remote; an EMA guard measuring the wrong weigh
 "best" checkpoint of a continuation round being epoch 0; requires_grad flipped after DDP;
 **zero temporal history in every E2E round**; a lever silently overridden by init matching;
 probes built with `strict=False` measuring a different model; comparing epoch-0 bests
-against final epochs. The detection rules live in [docs/TRAINING.md](docs/TRAINING.md) and
-[docs/REPRODUCE.md](docs/REPRODUCE.md); the deployment-side ones in [deploy/README.md](deploy/README.md) §6.
+against final epochs. The detection rules live in [TRAINING.md](https://github.com/takanotaiga/meteor-carla-ws/blob/main/docs/METEOR/TRAINING.md) and
+[REPRODUCE.md](https://github.com/takanotaiga/meteor-carla-ws/blob/main/docs/METEOR/REPRODUCE.md); the deployment-side ones in [deploy/README.md](deploy/README.md) §6.
 
 ## Roadmap (open items)
 
