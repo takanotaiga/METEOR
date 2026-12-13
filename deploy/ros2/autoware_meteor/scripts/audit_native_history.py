@@ -137,7 +137,8 @@ def audit(run, pilot_log):
     queue_ok = not native_queue or (
         coverage["full_camera_coverage"] and not gate["queue_drops"]
         and not gate["late"] and not gate["duplicates"]
-        and not gate["candidates_outside_gate"] and not gate["duplicate_candidates"])
+        and not gate["candidates_outside_gate"] and not gate["ready_without_candidate"]
+        and not gate["duplicate_candidates"])
     return dict(run=run.name, inferences=len(entries), camera_groups=len(cameras),
                 max_odometry_age_s=max(r["age_s"] for r in entries),
                 published_trajectories=len(observed), trajectory_stamp_mismatches=len(seen ^ observed),

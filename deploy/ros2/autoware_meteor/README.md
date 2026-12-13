@@ -184,6 +184,13 @@ Camera slot order (fixed by training): 0 `CAM_FRONT_WIDE`, 1 `CAM_FRONT_LEFT`, 2
   of causal history and a valid navigation input. Read the `native_io` JSON
   log for timestamps, queue depth, losses, input tensors and readiness.
   The native gate does not modify any candidate.
+  For an integrated Pilot.Auto recording, run
+  `python3 scripts/audit_native_history.py <recording>`. In exact-sync logs,
+  `passed` requires one observed candidate for each `routed_ready` stamp and none
+  outside that set. A missing candidate is a coverage failure, not a diagnosis
+  of the planner or a reason to bypass a safety stop. `history_passed` reports
+  the input-history check separately. Logs predating the readiness flag
+  retain their historical checks.
 
 ### Optional rectified Gather benchmark
 

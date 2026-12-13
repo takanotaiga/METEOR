@@ -69,6 +69,39 @@ class NativeAuditTest(unittest.TestCase):
         self.planning.append(f"candidate,{early}")
         self.assertFalse(self.audit()["passed"])
 
+    def test_missing_candidate_fails_even_when_history_passes(self):
+        self.planning.pop()
+        result = self.audit()
+        self.assertTrue(result["history_passed"])
+        self.assertEqual(result["synchronization"]["ready_without_candidate"], 1)
+        self.assertFalse(result["passed"])
+
+    def test_one_missing_of_two_ready_candidates_fails(self):
+        ns = self.entries[-1]["stamp_ns"] + 500_000_000
+        self.entries.append(dict(self.entries[-1], stamp_ns=ns, odometry_ns=ns,
+                                 samples=11, span_s=5.))
+        self.cameras.extend(f"{ns},{camera},100" for camera in range(8))
+        self.planning.append(f"meteor,{ns}")
+        with (self.run_path / "ticks.jsonl").open("a") as f:
+            f.write("\n" + json.dumps(dict(sim=105., x=0., y=0., yaw=0., vx=0.)))
+        result = self.audit()
+        self.assertEqual(result["synchronization"]["ready"], 2)
+        self.assertEqual(result["synchronization"]["candidates"], 1)
+        self.assertFalse(result["passed"])
+        self.planning.append(f"candidate,{ns}")
+        self.assertTrue(self.audit()["passed"])
+
+    def test_no_candidate_required_before_route(self):
+        self.entries[-1].update(route=[0.]*13, routed_ready=False)
+        self.planning.pop()
+        self.assertTrue(self.audit()["passed"])
+
+    def test_legacy_history_does_not_require_candidates(self):
+        for entry in self.entries:
+            del entry["routed_ready"]
+        self.planning.pop()
+        self.assertTrue(self.audit()["passed"])
+
     def test_future_odometry_fails(self):
         self.entries[-1]["odometry_ns"] += 1
         with self.assertRaisesRegex(ValueError, "incorrect odometry"):
