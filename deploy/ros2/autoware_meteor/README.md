@@ -381,3 +381,21 @@ ros2 bag play data/bags_meteor2/arterial_day --delay 2
 - The test bags' `Odometry` is the scene pose at 5 Hz; a real localization runs at a higher rate (handled,
   the history interpolates) but was not tested.
 - Not tested: an engine with N ≠ 8 cameras, `compressed` transport, real (non-synthesized) LiDAR, INT8 / Orin.
+
+
+### Single-exposure Gather receipt
+
+For a controlled offline replay in strict Gather mode, set
+`gather_receipt_stamp_ns` to the exact positive camera header timestamp in
+nanoseconds. The default (0) does not fingerprint or log any images. At that
+stamp only, after a successful inference/publish, `gather_receipt` logs the
+dimensions, per-slot FNV-1a-64 hex fingerprints of the packed planar RGB8
+bytes supplied to inference, and the corresponding model-space K and
+camera-from-ego matrices (row-major). It never writes images or changes model
+inputs, camera synchronization or trajectory selection. The extra CPU work
+is diagnostic only; do not enable it in throughput or latency scoring.
+
+Use independently matched exposure/pose plus pinned model and preprocessing
+when comparing receipts. Equal fingerprints are a practical byte-consistency
+check, not a cryptographic proof; differing fingerprints do not quantify the
+realism gap. An absent receipt is not a matching result.

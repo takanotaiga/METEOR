@@ -1,3 +1,5 @@
+#include "autoware/meteor/gather_image_receipt.hpp"
+
 #include "autoware/meteor/meteor_node.hpp"
 
 #include "autoware/meteor/utils.hpp"
@@ -24,6 +26,8 @@
 #include <functional>
 #include <set>
 #include <sstream>
+#include <locale>
+#include <limits>
 #include <stdexcept>
 #include <utility>
 
@@ -188,6 +192,11 @@ MeteorNode::MeteorNode(const rclcpp::NodeOptions & options)
     if (opt.skip_outputs.count(nm)) throw std::invalid_argument(std::string("cannot skip ") + nm);
   }
   const bool strict = declare_parameter<bool>("strict_gather_camera_contract", false);
+  gather_receipt_stamp_ns_ = declare_parameter<int64_t>("gather_receipt_stamp_ns", 0);
+  if (gather_receipt_stamp_ns_ < 0 || (gather_receipt_stamp_ns_ && !strict)) {
+    throw std::invalid_argument("Gather receipt needs a positive stamp and the strict contract");
+  }
+
   if (strict) {
     using Dims = std::vector<int64_t>;
     using Type = nvinfer1::DataType;
@@ -802,6 +811,16 @@ void MeteorNode::worker_loop()
         }
       }
 
+      const bool record_receipt =
+        gather_receipt_stamp_ns_ > 0 && stamp.nanoseconds() == gather_receipt_stamp_ns_;
+      std::array<uint64_t, 8> image_hashes{};
+      if (record_receipt) {
+        const auto * images = static_cast<const uint8_t *>(rt_->inputSlot(0));
+        const size_t bytes = static_cast<size_t>(img_w_) * img_h_ * 3;
+        for (size_t i = 0; i < image_hashes.size(); ++i) {
+          image_hashes[i] = gather_image_fingerprint(images + i * bytes, bytes);
+        }
+      }
       const auto t1 = std::chrono::steady_clock::now();
       const auto out = rt_->infer(rt_->inputSlot(0), K.data(), Tc.data(), *v0, nullptr, 0,
         have_lidar ? lidar.data() : nullptr);
@@ -813,6 +832,24 @@ void MeteorNode::worker_loop()
       const bool full_history = !hist.empty() && hist.back().t - hist.front().t >= 4.5 - 1e-6;
       routed_ready_ = native_ego_history_ && full_history && route_input_.back() == 1.f;
       publish(header, out, infos, K, Tc);
+      if (record_receipt) {
+        std::ostringstream receipt;
+        receipt.imbue(std::locale::classic());
+        receipt.precision(std::numeric_limits<float>::max_digits10);
+        receipt << "{\"schema\":1,\"stamp_ns\":" << stamp.nanoseconds()
+                << ",\"width\":" << img_w_ << ",\"height\":" << img_h_
+                << ",\"image_fnv1a64\":[";
+        for (size_t i = 0; i < image_hashes.size(); ++i) {
+          receipt << (i ? "," : "") << '\"' << std::hex << image_hashes[i] << '\"';
+        }
+        receipt << std::dec << "],\"K\":[";
+        for (size_t i = 0; i < K.size(); ++i) receipt << (i ? "," : "") << K[i];
+        receipt << "],\"T_cam_ego\":[";
+        for (size_t i = 0; i < Tc.size(); ++i) receipt << (i ? "," : "") << Tc[i];
+        receipt << "]}";
+        RCLCPP_INFO(get_logger(), "gather_receipt %s", receipt.str().c_str());
+      }
+
       if (native_ego_history_) {
         ++inferred_;
         if (routed_ready_) ++routed_;

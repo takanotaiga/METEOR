@@ -104,6 +104,7 @@ private:
   std::array<float, 2> box_height_{};
   float ego_mode_hysteresis_{};
   bool native_ego_history_{};
+  int64_t gather_receipt_stamp_ns_{};
   bool routed_ready_{};  // worker only
   std::array<float, 13> route_input_{};  // worker only, current camera timestamp
   float score_threshold_2d_{};
