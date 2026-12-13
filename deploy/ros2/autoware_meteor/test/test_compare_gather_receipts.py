@@ -83,6 +83,28 @@ class GatherReceiptTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     MODULE.load_receipt(self.log("bad", invalid), 10001)
 
+    def test_rejects_ambiguous_log_records(self):
+        record = json.dumps(receipt(10001))
+        for payload in (
+            '{"stamp_ns": 42, ' + record[1:],
+            '{"K": [], ' + record[1:],
+            record + " [INFO] [meteor]: gather_receipt " + record,
+            record + " garbage",
+            record + " {}",
+        ):
+            with self.subTest(payload=payload):
+                path = self.scratch / "ambiguous"
+                path.write_text("[INFO] [meteor]: gather_receipt " + payload + "\n")
+                result = self.cli(path, self.log("right", receipt(20001)))
+                self.assertEqual(result.returncode, 2)
+                self.assertFalse(result.stdout)
+
+    def test_accepts_ros_color_reset_after_receipt(self):
+        path = self.scratch / "colored"
+        path.write_text("\x1b[32m[INFO] [meteor]: gather_receipt "
+                        + json.dumps(receipt(10001)) + "\x1b[0m  \n")
+        self.assertEqual(MODULE.load_receipt(path, 10001), receipt(10001))
+
     def test_rejects_swapped_camera_frame_identities(self):
         swapped = receipt(20001)
         frames = swapped["frame_id_hex"]

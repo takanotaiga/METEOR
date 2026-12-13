@@ -17,17 +17,28 @@ SLOTS = (
 )
 
 
+def _unique_fields(pairs):
+    fields = {}
+    for key, value in pairs:
+        if key in fields:
+            raise ValueError(f"duplicate receipt field {key!r}")
+        fields[key] = value
+    return fields
+
+
 def load_receipt(path, stamp):
     if type(stamp) is not int or stamp <= 0:
         raise ValueError("expected stamp must be a positive integer")
     selected = None
-    decoder = json.JSONDecoder()
+    decoder = json.JSONDecoder(object_pairs_hook=_unique_fields)
     with Path(path).open(encoding="utf-8") as log:
         for line in log:
             if MARKER not in line:
                 continue
             payload = line.split(MARKER, 1)[1]
-            record, _ = decoder.raw_decode("{" + payload)
+            # A colored ROS log can end in an ANSI reset. Decode the entire
+            # record so merged log lines cannot hide a second observation.
+            record = decoder.decode("{" + payload.rstrip(" \t\r\n").removesuffix("\x1b[0m"))
             recorded_stamp = record.get("stamp_ns")
             if type(recorded_stamp) is not int or recorded_stamp <= 0:
                 raise ValueError("invalid logged stamp")
