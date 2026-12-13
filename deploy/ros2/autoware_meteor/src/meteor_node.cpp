@@ -1,6 +1,7 @@
-#include "autoware/meteor/gather_image_receipt.hpp"
-
 #include "autoware/meteor/meteor_node.hpp"
+
+#include "autoware/meteor/gather_image_pack.hpp"
+#include "autoware/meteor/gather_image_receipt.hpp"
 
 #include "autoware/meteor/utils.hpp"
 #include "decode.hpp"
@@ -24,10 +25,10 @@
 #include <chrono>
 #include <cmath>
 #include <functional>
+#include <limits>
+#include <locale>
 #include <set>
 #include <sstream>
-#include <locale>
-#include <limits>
 #include <stdexcept>
 #include <utility>
 
@@ -541,17 +542,7 @@ bool MeteorNode::fill_image_slot(const std::vector<sensor_msgs::msg::Image::Cons
     for (int i = range.start; i < range.end; ++i) {
       try {
         auto src = cv_bridge::toCvShare(imgs[i], "rgb8")->image;
-        cv::Mat rgb = src;
-        if (src.cols != W || src.rows != H) {
-          // as the training data loader (bevlane/dataset.py): INTER_AREA down, INTER_CUBIC up
-          const bool shrink = src.cols > W;
-          cv::resize(src, rgb, cv::Size(W, H), 0, 0, shrink ? cv::INTER_AREA : cv::INTER_CUBIC);
-        }
-        uint8_t * base = slot + static_cast<size_t>(i) * 3 * plane;
-        cv::Mat ch[3] = {
-          cv::Mat(H, W, CV_8UC1, base), cv::Mat(H, W, CV_8UC1, base + plane),
-          cv::Mat(H, W, CV_8UC1, base + 2 * plane)};
-        cv::split(rgb, ch);  // HWC -> CHW straight into the pinned slot
+        pack_rgb8_chw(src, W, H, slot + static_cast<size_t>(i) * 3 * plane);
       } catch (const std::exception & e) {
         RCLCPP_ERROR_THROTTLE(get_logger(), *get_clock(), 5000, "camera %d: %s", i, e.what());
         ok = false;
@@ -841,6 +832,12 @@ void MeteorNode::worker_loop()
                 << ",\"image_fnv1a64\":[";
         for (size_t i = 0; i < image_hashes.size(); ++i) {
           receipt << (i ? "," : "") << '\"' << std::hex << image_hashes[i] << '\"';
+        }
+        receipt << std::dec << "],\"frame_id_hex\":[";
+        for (size_t i = 0; i < imgs.size(); ++i) {
+          receipt << (i ? "," : "") << '\"';
+          gather_frame_id_hex(receipt, imgs[i]->header.frame_id);
+          receipt << '\"';
         }
         receipt << std::dec << "],\"K\":[";
         for (size_t i = 0; i < K.size(); ++i) receipt << (i ? "," : "") << K[i];

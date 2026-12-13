@@ -389,13 +389,32 @@ For a controlled offline replay in strict Gather mode, set
 `gather_receipt_stamp_ns` to the exact positive camera header timestamp in
 nanoseconds. The default (0) does not fingerprint or log any images. At that
 stamp only, after a successful inference/publish, `gather_receipt` logs the
-dimensions, per-slot FNV-1a-64 hex fingerprints of the packed planar RGB8
+dimensions, exact input frame identities, per-slot FNV-1a-64 hex fingerprints of the packed planar RGB8
 bytes supplied to inference, and the corresponding model-space K and
 camera-from-ego matrices (row-major). It never writes images or changes model
 inputs, camera synchronization or trajectory selection. The extra CPU work
 is diagnostic only; do not enable it in throughput or latency scoring.
+Receipts contain camera calibration and frame identities: keep the logs in
+the isolated offline replay environment. Do not publish or attach them.
 
 Use independently matched exposure/pose plus pinned model and preprocessing
 when comparing receipts. Equal fingerprints are a practical byte-consistency
 check, not a cryptographic proof; differing fingerprints do not quantify the
 realism gap. An absent receipt is not a matching result.
+
+Compare receipts from independently matched exposures (their timestamps need
+not be equal across clocks):
+
+```bash
+python3 scripts/compare_gather_receipts.py reference.log candidate.log \
+  --left-stamp-ns 10123456 --right-stamp-ns 30123456
+```
+
+The JSON shows eight per-slot fingerprint comparisons and max absolute K/T
+differences and reports the model-slot name and recorded frame identity.
+It refuses different frame-to-slot bindings rather than assuming aliases.
+Exit status is 0 for matching receipts, 1 for differing receipts
+and 2 for missing, ambiguous or malformed selected records. Other model
+inputs are not compared here; pair by independent evidence and use the same
+frozen engine. Neither matching nor differing receipts establish model
+accuracy or that the gap got smaller.
