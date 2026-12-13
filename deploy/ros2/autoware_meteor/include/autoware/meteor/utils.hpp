@@ -101,6 +101,14 @@ struct EgoSample
   int64_t stamp_ns = 0;  // exact key, even at Unix epoch-scale timestamps
 };
 
+// Native odometry only. Order, reset (>0.5 s) and trim in exact nonnegative nanoseconds.
+// A rejected stamp does not change the buffer. Never interpolate its absolute .t directly.
+bool append_native_odometry(std::vector<EgoSample> & s, const EgoSample & sample);
+
+// Cut at an exact exposure and return a copy with .t in seconds relative to it (query at 0).
+// The original stamp_ns, pose and velocity are preserved for provenance and route features.
+std::vector<EgoSample> native_history_at(const std::vector<EgoSample> & s, int64_t stamp_ns);
+
 // Keep only measurements through the camera time. A synchronized run must have an
 // odometry measurement at exposure, even if later messages have already arrived.
 std::vector<EgoSample> synchronized_history(const std::vector<EgoSample> & s, int64_t stamp_ns);

@@ -568,9 +568,16 @@ void MeteorNode::push_ego_sample(
   const rclcpp::Time & stamp, float v, const double * pose, double yaw_rate)
 {
   std::lock_guard<std::mutex> lk(mtx_);
-  if (native_queue_ && speed_ && stamp <= speed_->first) {
-    RCLCPP_WARN(get_logger(), "native_odometry_rejected stamp_ns=%ld reason=nonmonotonic",
-      stamp.nanoseconds());
+  if (native_queue_) {
+    if (!pose) return;  // native mode requires map-frame odometry
+    if (!append_native_odometry(
+        ego_hist_, {stamp.seconds(), pose[0], pose[1], pose[2], v, stamp.nanoseconds()})) {
+      RCLCPP_WARN(get_logger(), "native_odometry_rejected stamp_ns=%ld reason=nonmonotonic",
+        stamp.nanoseconds());
+      return;
+    }
+    speed_ = std::make_pair(stamp, v);
+    cv_.notify_one();
     return;
   }
   speed_ = std::make_pair(stamp, v);
@@ -592,9 +599,7 @@ void MeteorNode::push_ego_sample(
     h.push_back({t, b.x + ds * std::cos(ym), b.y + ds * std::sin(ym), yaw, v});
   }
   while (h.size() > 2 && h[1].t < t - 5.0) h.erase(h.begin());  // keep >= 4.5 s (ego_hist rows)
-  if (native_queue_) {
-    cv_.notify_one();
-  } else if (trigger_on_synchronized_cameras_) {
+  if (trigger_on_synchronized_cameras_) {
     schedule_synchronized_images();
   }
 }
@@ -659,7 +664,7 @@ void MeteorNode::worker_loop()
       if (native_queue_) {
         auto batch = native_queue_->take();
         exposure_ns = batch.stamp_ns;
-        hist = synchronized_history(ego_hist_, exposure_ns);
+        hist = native_history_at(ego_hist_, exposure_ns);
         const bool duplicate = camera_contract_ && batch.duplicate;
         if (batch.missing || hist.empty() || duplicate) {
           ++dropped_;
@@ -800,12 +805,13 @@ void MeteorNode::worker_loop()
           std::lock_guard<std::mutex> lk(mtx_);
           hist = ego_hist_;
         }
+        const double query = native_ego_history_ ? 0.0 : stamp.seconds();
         if (rt_->has("ego_hist")) {
-          eh = ego_history(hist, stamp.seconds());
+          eh = ego_history(hist, query);
           rt_->setInput("ego_hist", eh.data(), eh.size());
         }
         if (rt_->has("acc")) {
-          acc = causal_acc(hist, stamp.seconds());
+          acc = causal_acc(hist, query);
           rt_->setInput("acc", &acc, 1);
         }
       }
@@ -866,7 +872,7 @@ void MeteorNode::worker_loop()
               << ",\"dropped\":" << dropped << ",\"wait_ms\":" << wait_ms
               << ",\"late\":" << late << ",\"duplicates\":" << duplicates
               << ",\"odometry_ns\":" << hist.back().stamp_ns
-              << ",\"age_s\":" << stamp.seconds() - hist.back().t
+              << ",\"age_s\":" << (stamp.nanoseconds() - hist.back().stamp_ns) / 1e9
               << ",\"span_s\":" << hist.back().t - hist.front().t
               << ",\"v0\":" << *v0 << ",\"acc\":" << acc << ",\"ego_hist\":[";
         for (size_t i = 0; i < eh.size(); ++i) audit << (i ? "," : "") << eh[i];

@@ -303,6 +303,25 @@ std::vector<Box3D> decode_boxes_meteor2(
   return out;
 }
 
+bool append_native_odometry(std::vector<EgoSample> & s, const EgoSample & sample)
+{
+  const int64_t ns = sample.stamp_ns;
+  if (ns < 0 || (!s.empty() && ns <= s.back().stamp_ns)) return false;
+  if (!s.empty() && ns - s.back().stamp_ns > 500000000LL) s.clear();
+  s.push_back(sample);
+  // Keep one predecessor for interpolation, as in the legacy buffer.
+  while (s.size() > 2 && ns - s[1].stamp_ns > 5000000000LL) s.erase(s.begin());
+  return true;
+}
+
+std::vector<EgoSample> native_history_at(const std::vector<EgoSample> & s, int64_t stamp_ns)
+{
+  auto past = synchronized_history(s, stamp_ns);
+  // Subtract before conversion: adjacent nanoseconds can have identical Unix double seconds.
+  for (auto & e : past) e.t = static_cast<double>(e.stamp_ns - stamp_ns) / 1e9;
+  return past;
+}
+
 std::vector<EgoSample> synchronized_history(const std::vector<EgoSample> & s, int64_t stamp_ns)
 {
   const auto it = std::lower_bound(

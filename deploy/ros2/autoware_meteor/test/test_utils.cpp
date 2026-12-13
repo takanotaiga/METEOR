@@ -327,6 +327,58 @@ TEST(MeteorSync, MissingViewAndOverloadAreExplicit)
   EXPECT_EQ(q.size(), 2U);
 }
 
+TEST(MeteorSync, NativeHistoryUsesExactTimeForGapsAndTrimming)
+{
+  using namespace autoware::meteor;
+  constexpr int64_t start = 1700000000000000000LL;
+  std::vector<EgoSample> s;
+  const auto push = [&](int64_t ns) {
+    return append_native_odometry(s, {ns / 1e9, 1., 0., 0., 1., ns});
+  };
+  for (int i = 0; i <= 11; ++i) ASSERT_TRUE(push(start + 500000000LL * i));
+  ASSERT_EQ(s.size(), 12U);  // exactly 5 s since sample 1; keep its predecessor
+  const int64_t last = s.back().stamp_ns;
+  EXPECT_FALSE(push(last));
+  EXPECT_FALSE(push(last - 1));
+  ASSERT_EQ(s.size(), 12U);
+  ASSERT_TRUE(push(last + 1));
+  ASSERT_EQ(s.size(), 12U);
+  EXPECT_EQ(s.front().stamp_ns, start + 500000000LL);
+  EXPECT_EQ(s.back().stamp_ns, last + 1);
+  ASSERT_TRUE(push(last + 1 + 500000001LL));
+  ASSERT_EQ(s.size(), 1U);
+  EXPECT_EQ(s.front().stamp_ns, last + 500000002LL);
+}
+
+TEST(MeteorSync, NativeHistoryUsesExposureRelativeTimeThroughFeatures)
+{
+  using namespace autoware::meteor;
+  constexpr int64_t start = 1700000000000000000LL;
+  constexpr int64_t end = start + 500000000LL;
+  std::vector<EgoSample> s;
+  const auto push = [&](int64_t ns, double x, double v) {
+    return append_native_odometry(s, {ns / 1e9, x, 0., 0., v, ns});
+  };
+  ASSERT_TRUE(push(start - 500000000, 0., 0.));  // -0.5 s knot is inside, not the first sample
+  ASSERT_TRUE(push(start, 1., 1.));
+  ASSERT_TRUE(push(start + 1, 2., 1.));
+  ASSERT_TRUE(push(start + 100000000, 2., 2.));
+  ASSERT_TRUE(push(start + 100000001, 2., 3.));
+  ASSERT_TRUE(push(end, 3., 4.));
+  ASSERT_TRUE(push(end + 1, 99., 99.));
+  EXPECT_TRUE(native_history_at(s, end - 1).empty());
+  const auto past = native_history_at(s, end);
+  ASSERT_EQ(past.size(), 6U);
+  EXPECT_EQ(past.back().stamp_ns, end);
+  EXPECT_EQ(past.back().t, 0.);
+  for (size_t i = 1; i < past.size(); ++i) EXPECT_TRUE(past[i - 1].t < past[i].t);
+  EXPECT_FLOAT_EQ(ego_history(past, 0.)[0], 0.4f);  // x=1 at -0.5, not x=2 at -0.5 + 1 ns
+  EXPECT_FLOAT_EQ(causal_acc(past, 0.), 5.f);       // v=2 at -0.4, not v=3 at -0.4 + 1 ns
+  EXPECT_EQ(s.front().stamp_ns, start - 500000000);
+  EXPECT_EQ(s.back().stamp_ns, end + 1);
+  EXPECT_EQ(s.back().t, (end + 1) / 1e9);
+}
+
 TEST(MeteorSync, NanosecondPrecisionAtUnixEpoch)
 {
   using namespace autoware::meteor;
