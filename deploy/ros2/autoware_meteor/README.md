@@ -192,6 +192,22 @@ Camera slot order (fixed by training): 0 `CAM_FRONT_WIDE`, 1 `CAM_FRONT_LEFT`, 2
   the input-history check separately. Logs predating the readiness flag
   retain their historical checks.
 
+  Optional for new native simulation recordings: set ROS parameter
+  `native_history_clock_receipt: true` (default false), then run
+  `python3 scripts/audit_native_history.py <recording> --require-history-clock`.
+  The node adds `history_clock` to each `native_io` entry: count, first/last and
+  span in integer ns, and min/max consecutive gaps (both zero for one sample).
+  These summarize the retained samples through exposure, not the latest arrival,
+  pre-reset gaps, missing observations, or a physical shutter. No policy changes.
+  The strict audit compares the summary against the contiguous logged tick suffix
+  projected by `int(sim * 1e9)`; it requires monotone resolvable simulation seconds,
+  no retained gap over 500 ms, and checks the existing 4.5 s minus 1 µs readiness
+  convention in integer ns. It cannot authenticate the publisher, prove every
+  retained stamp from extrema, or recover precision lost by the tick writer.
+  The default audit remains compatible with older logs: it uses rounded
+  `span_s` (nine significant digits, ambiguous near readiness) and does not
+  independently bind internal gaps. Do not use it as an exact clock witness.
+
 ### Optional rectified Gather benchmark
 
 For a separate benchmark profile, copy the topics YAML into the run directory.

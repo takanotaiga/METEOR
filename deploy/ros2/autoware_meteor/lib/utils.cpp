@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <locale>
 #include <optional>
+#include <sstream>
 #include <utility>
 
 namespace autoware::meteor
@@ -320,6 +322,24 @@ std::vector<EgoSample> native_history_at(const std::vector<EgoSample> & s, int64
   // Subtract before conversion: adjacent nanoseconds can have identical Unix double seconds.
   for (auto & e : past) e.t = static_cast<double>(e.stamp_ns - stamp_ns) / 1e9;
   return past;
+}
+
+std::string native_history_clock_json(const std::vector<EgoSample> & s)
+{
+  if (s.empty() || s.front().stamp_ns < 0) return "null";
+  int64_t lo = 0, hi = 0;
+  for (size_t i = 1; i < s.size(); ++i) {
+    if (s[i].stamp_ns <= s[i - 1].stamp_ns) return "null";
+    const auto gap = s[i].stamp_ns - s[i - 1].stamp_ns;
+    if (i == 1 || gap < lo) lo = gap;
+    hi = std::max(hi, gap);
+  }
+  const auto first = s.front().stamp_ns, last = s.back().stamp_ns;
+  std::ostringstream out;
+  out.imbue(std::locale::classic());
+  out << "{\"count\":" << s.size() << ",\"first_ns\":" << first << ",\"last_ns\":" << last
+      << ",\"span_ns\":" << last - first << ",\"min_gap_ns\":" << lo << ",\"max_gap_ns\":" << hi << "}";
+  return out.str();
 }
 
 std::vector<EgoSample> synchronized_history(const std::vector<EgoSample> & s, int64_t stamp_ns)

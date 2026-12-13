@@ -7,6 +7,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 namespace autoware::meteor
@@ -108,6 +109,9 @@ bool append_native_odometry(std::vector<EgoSample> & s, const EgoSample & sample
 // Cut at an exact exposure and return a copy with .t in seconds relative to it (query at 0).
 // The original stamp_ns, pose and velocity are preserved for provenance and route features.
 std::vector<EgoSample> native_history_at(const std::vector<EgoSample> & s, int64_t stamp_ns);
+
+// Bounded forensic JSON of the retained native snapshot only. Never infers dropped rows.
+std::string native_history_clock_json(const std::vector<EgoSample> & s);
 
 // Keep only measurements through the camera time. A synchronized run must have an
 // odometry measurement at exposure, even if later messages have already arrived.

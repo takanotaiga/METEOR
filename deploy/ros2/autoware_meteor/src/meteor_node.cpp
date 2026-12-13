@@ -214,6 +214,10 @@ MeteorNode::MeteorNode(const rclcpp::NodeOptions & options)
   meteor2_ = rt_->has("ego_path_6s");
   const auto route_topic = declare_parameter<std::string>("input.route_topic", "");
   native_ego_history_ = declare_parameter<bool>("native_ego_history", false);
+  native_history_clock_receipt_ = declare_parameter<bool>("native_history_clock_receipt", false);
+  if (native_history_clock_receipt_ && !native_ego_history_) {
+    throw std::invalid_argument("History clock receipt requires native_ego_history");
+  }
   if (native_ego_history_) {
     native_queue_.emplace(n_cams_, kQueueDepth);
     if (opt.skip_outputs.count("ego_path_6s")) {
@@ -881,7 +885,11 @@ void MeteorNode::worker_loop()
         audit << "],\"ego\":[";
         const float * raw = f32(out, "ego");
         for (size_t i = 0; i < rt_->elemsOf("ego"); ++i) audit << (i ? "," : "") << raw[i];
-        audit << "],\"mode\":" << prev_ego_mode_ << "}";
+        audit << "],\"mode\":" << prev_ego_mode_;
+        if (native_history_clock_receipt_) {
+          audit << ",\"history_clock\":" << native_history_clock_json(hist);
+        }
+        audit << "}";
         RCLCPP_INFO(get_logger(), "native_io %s", audit.str().c_str());
         if (gather_dynamic_receipt_stamp_ns_ > 0 && exposure_ns == gather_dynamic_receipt_stamp_ns_) {
           // No new stream operations. A rejected diagnostic must not count as a dropped inference.

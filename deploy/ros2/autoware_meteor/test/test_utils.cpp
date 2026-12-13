@@ -350,6 +350,50 @@ TEST(MeteorSync, NativeHistoryUsesExactTimeForGapsAndTrimming)
   EXPECT_EQ(s.front().stamp_ns, last + 500000002LL);
 }
 
+TEST(MeteorSync, NativeClockDescribesRetainedRowsOnly)
+{
+  using namespace autoware::meteor;
+  constexpr int64_t start = 1700000000000000000LL;
+  std::vector<EgoSample> s;
+  const auto push = [&](int64_t ns) {
+    return append_native_odometry(s, {ns / 1e9, 0., 0., 0., 0., ns});
+  };
+  EXPECT_EQ(native_history_clock_json(s), "null");
+  ASSERT_TRUE(push(start));
+  ASSERT_TRUE(push(start + 1));
+  ASSERT_TRUE(push(start + 500000001));
+  ASSERT_TRUE(push(start + 500000002));
+  EXPECT_EQ(
+    native_history_clock_json(native_history_at(s, start + 500000001)),
+    R"({"count":3,"first_ns":1700000000000000000,"last_ns":1700000000500000001,)"
+    R"("span_ns":500000001,"min_gap_ns":1,"max_gap_ns":500000000})");
+  ASSERT_TRUE(push(start + 1000000003));  // +500000001 ns resets, do not attest the gap before it
+  EXPECT_EQ(
+    native_history_clock_json(s),
+    R"({"count":1,"first_ns":1700000001000000003,"last_ns":1700000001000000003,)"
+    R"("span_ns":0,"min_gap_ns":0,"max_gap_ns":0})");
+}
+
+TEST(MeteorSync, LaggedExposureClockUsesTheActualRetainedPredecessor)
+{
+  using namespace autoware::meteor;
+  std::vector<EgoSample> s;
+  for (int64_t i = 0; i < 12; ++i) {
+    ASSERT_TRUE(append_native_odometry(s, {0., 0., 0., 0., 0., i * 500000000LL}));
+  }
+  const auto a = native_history_at(s, 5000000000LL);
+  ASSERT_TRUE(append_native_odometry(s, {0., 0., 0., 0., 0., 5500000001LL}));
+  const auto b = native_history_at(s, 5000000000LL);
+  EXPECT_EQ(
+    native_history_clock_json(a),
+    R"({"count":11,"first_ns":0,"last_ns":5000000000,"span_ns":5000000000,)"
+    R"("min_gap_ns":500000000,"max_gap_ns":500000000})");
+  EXPECT_EQ(
+    native_history_clock_json(b),
+    R"({"count":10,"first_ns":500000000,"last_ns":5000000000,"span_ns":4500000000,)"
+    R"("min_gap_ns":500000000,"max_gap_ns":500000000})");
+}
+
 TEST(MeteorSync, NativeHistoryUsesExposureRelativeTimeThroughFeatures)
 {
   using namespace autoware::meteor;
