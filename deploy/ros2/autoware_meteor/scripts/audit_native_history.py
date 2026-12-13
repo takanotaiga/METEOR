@@ -54,12 +54,21 @@ def check_clock(row, ticks):
     return times, span >= 4_499_999_000
 
 
+def unique_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("duplicate JSON key in native clock audit")
+    return fields
+
+
 def audit(run, pilot_log, *, require_history_clock=False):
-    entries = [json.JSONDecoder().raw_decode(line.split("native_io ", 1)[1])[0]
+    hook = unique_fields if require_history_clock else None
+    decoder = json.JSONDecoder(object_pairs_hook=hook)
+    entries = [decoder.raw_decode(line.split("native_io ", 1)[1])[0]
                for line in pilot_log.read_text().splitlines() if "native_io {" in line]
     if not entries:
         raise ValueError(f"no native_io records in {pilot_log}")
-    ticks = [json.loads(line) for line in (run / "ticks.jsonl").read_text().splitlines()]
+    ticks = [json.loads(line, object_pairs_hook=hook) for line in (run / "ticks.jsonl").read_text().splitlines()]
     lookup = {int(t["sim"] * 1e9): i for i, t in enumerate(ticks)}
     if require_history_clock:
         tick_counts = Counter(int(t["sim"] * 1e9) for t in ticks)
@@ -87,6 +96,7 @@ def audit(run, pilot_log, *, require_history_clock=False):
 
     ready = set()
     previous = -1
+    previous_first = -1
     errors, seen = [], set()
     complete = nonzero = 0
     routed = []
@@ -111,6 +121,10 @@ def audit(run, pilot_log, *, require_history_clock=False):
                 raise ValueError(f"incorrect odometry stamp for {stamp}")
             if require_history_clock:
                 window, full = check_clock(entry, ticks[i + 1 - entry["samples"]:i + 1])
+                # One native consumer: trim/reset can advance but never restore a discarded row.
+                if window[0] < previous_first:
+                    raise ValueError(f"retained history front moved backwards at {stamp}")
+                previous_first = window[0]
             else:
                 full = covered(entry)
             if entry["full_history"] != full:

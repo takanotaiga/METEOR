@@ -43,22 +43,22 @@ class NativeAuditTest(unittest.TestCase):
             "component,stamp_ns\n" + "\n".join(self.planning))
         return history.audit(self.run_path, self.log, **kwargs)
 
-    def clock_trace(self, short_ns=0, gap_extra_ns=0):
-        # Two retained windows at rest. Same endpoint, different first or interior sample.
+    def clock_trace(self, short_ns=0, gap_extra_ns=0, windows=((0, 10), (0, 11))):
+        # Two retained half-open windows at rest, drawn from the same tick stream.
         start = 100_000_000_000
-        ts = [start + i * 500_000_000 for i in range(11)]
+        ts = [start + i * 500_000_000 for i in range(windows[-1][1])]
         ts[0] += short_ns
         ts[2] += gap_extra_ns
         (self.run_path / "ticks.jsonl").write_text("\n".join(
             json.dumps(dict(sim=t/1e9, x=0., y=0., yaw=0., vx=0.)) for t in ts))
         self.entries, self.cameras, self.planning = [self.entries[0].copy() for _ in range(2)], [], []
-        for n, row in enumerate(self.entries, 10):
-            end = ts[n-1]
-            gaps = [ts[j]-ts[j-1] for j in range(1, n)]
-            full = end-ts[0] >= 4_499_999_000
+        for (lo, hi), row in zip(windows, self.entries):
+            first, end, n = ts[lo], ts[hi-1], hi-lo
+            gaps = [ts[j]-ts[j-1] for j in range(lo + 1, hi)]
+            full = end-first >= 4_499_999_000
             row.update(stamp_ns=end, samples=n, odometry_ns=end, full_history=full, routed_ready=full,
-                       span_s=float(format((end-ts[0])/1e9, ".9g")),
-                       history_clock=dict(count=n, first_ns=ts[0], last_ns=end, span_ns=end-ts[0],
+                       span_s=float(format((end-first)/1e9, ".9g")),
+                       history_clock=dict(count=n, first_ns=first, last_ns=end, span_ns=end-first,
                                           min_gap_ns=min(gaps), max_gap_ns=max(gaps)))
             self.cameras.extend(f"{end},{i},100" for i in range(8))
             self.planning.append(f"meteor,{end}")
@@ -97,6 +97,29 @@ class NativeAuditTest(unittest.TestCase):
         row.update(samples=10, span_s=4.5)
         row["history_clock"].update(count=10, first_ns=100_500_000_000, span_ns=4_500_000_000)
         self.assertTrue(self.audit(require_history_clock=True)["passed"])
+
+    def test_retained_front_cannot_move_backwards(self):
+        self.clock_trace(windows=((1, 11), (1, 12)))
+        self.assertTrue(self.audit(require_history_clock=True)["passed"])
+        # Each window fits separately, but E=105 discarded t=100 before E=105.5 used it.
+        self.clock_trace(windows=((1, 11), (0, 12)))
+        self.assertTrue(self.audit()["passed"])
+        with self.assertRaisesRegex(ValueError, "front moved backwards"):
+            self.audit(require_history_clock=True)
+
+    def test_duplicate_decoded_keys_strict_only(self):
+        self.clock_trace()
+        self.assertTrue(self.audit(require_history_clock=True)["passed"])
+        for path, key, prefix in [
+                (self.log, '"history_clock":', '"history_clock":null,'),
+                (self.log, '"span_ns":', r'"span\u005fns":1,'),
+                (self.run_path / "ticks.jsonl", '"sim":', '"sim":0,')]:
+            original = path.read_text()
+            path.write_text(original.replace(key, prefix + key, 1))
+            self.assertTrue(history.audit(self.run_path, self.log)["passed"])
+            with self.assertRaisesRegex(ValueError, "duplicate JSON key"):
+                history.audit(self.run_path, self.log, require_history_clock=True)
+            path.write_text(original)
 
     def test_clock_opt_in_is_strict(self):
         with self.assertRaisesRegex(ValueError, "history_clock"):

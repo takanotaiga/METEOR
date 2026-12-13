@@ -202,7 +202,9 @@ Camera slot order (fixed by training): 0 `CAM_FRONT_WIDE`, 1 `CAM_FRONT_LEFT`, 2
   The strict audit compares the summary against the contiguous logged tick suffix
   projected by `int(sim * 1e9)`; it requires monotone resolvable simulation seconds,
   no retained gap over 500 ms, and checks the existing 4.5 s minus 1 µs readiness
-  convention in integer ns. It cannot authenticate the publisher, prove every
+  convention in integer ns. Supply a single native consumer session: the retained
+  start cannot move backwards. Duplicate JSON keys in native entries and tick
+  records are rejected. This cannot authenticate the publisher, prove every
   retained stamp from extrema, or recover precision lost by the tick writer.
   The default audit remains compatible with older logs: it uses rounded
   `span_s` (nine significant digits, ambiguous near readiness) and does not
