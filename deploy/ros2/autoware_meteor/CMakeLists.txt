@@ -59,6 +59,17 @@ if(BUILD_TESTING)
   ament_add_gtest(test_gather_camera_contract test/test_gather_camera_contract.cpp)
   target_include_directories(test_gather_camera_contract PRIVATE include)
   ament_target_dependencies(test_gather_camera_contract sensor_msgs tf2)
+  # Optional wire regression: generated CDR codecs only, no RMW or ROS graph.
+  find_package(fastcdr 2 QUIET)
+  if(fastcdr_FOUND AND TARGET fastcdr AND TARGET nav_msgs::nav_msgs__rosidl_typesupport_fastrtps_cpp
+      AND TARGET sensor_msgs::sensor_msgs__rosidl_typesupport_fastrtps_cpp)
+    target_compile_definitions(test_gather_camera_contract PRIVATE METEOR_TEST_CDR)
+    target_link_libraries(test_gather_camera_contract autoware_meteor_utils fastcdr
+      nav_msgs::nav_msgs__rosidl_typesupport_fastrtps_cpp
+      sensor_msgs::sensor_msgs__rosidl_typesupport_fastrtps_cpp)
+  else()
+    message(STATUS "Skipping METEOR wire regression: Fast CDR 2 and generated codecs required")
+  endif()
 endif()
 
 install(PROGRAMS scripts/scene_player.py scripts/scene_to_bag.py DESTINATION lib/${PROJECT_NAME})
